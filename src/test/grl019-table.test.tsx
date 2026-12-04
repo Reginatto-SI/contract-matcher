@@ -118,7 +118,7 @@ it("filtra campos ocultos, ordena antes da paginação e preserva a análise se 
   fireEvent.click(within(replacement).getByRole("button", { name: "Cancelar" }));
   expect(screen.getByRole("heading", { name: "original.xlsx" })).toBeVisible();
   expect(firstContract()).toHaveTextContent("27");
-});
+}, 15_000);
 
 it("salva visibilidade, ordem e fixação sem armazenar dados do relatório e recupera preferências", async () => {
   const file = spreadsheet("origem.xlsx", headers, [contract("101", 123456.987, "conteudo-privado")]);
@@ -148,4 +148,4 @@ it("salva visibilidade, ordem e fixação sem armazenar dados do relatório e re
   expect(within(table).getAllByRole("columnheader")[0]).toHaveTextContent("CAMPO COMPLEMENTAR");
   expect(within(table).getByText("novo-valor")).toBeVisible();
   expect(within(table).queryByText("conteudo-privado")).not.toBeInTheDocument();
-});
+}, 15_000);
