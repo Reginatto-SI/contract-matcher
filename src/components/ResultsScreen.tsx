@@ -34,6 +34,7 @@ import { exportExcel, exportPDF } from "@/lib/exporters";
 import { cn } from "@/lib/utils";
 import { dataEmissaoToTime, formatDataEmissao } from "@/lib/normalize";
 import { toast } from "@/hooks/use-toast";
+import { BackToModules, ModuleStorage } from "@/components/ModuleNavigation";
 import { AppVersionLabel } from "@/components/AppVersionLabel";
 import { Grl053FiltersDialog } from "@/components/Grl053FiltersDialog";
 
@@ -290,9 +291,10 @@ export const ResultsScreen = ({
 
   return (
     <div className="min-h-screen bg-background">
-      <header className="border-b bg-card sticky top-0 z-20 shadow-sm">
+      <header className="border-b bg-card shadow-sm md:sticky md:top-0 md:z-20">
         <div className="mx-auto max-w-[1400px] px-6 py-3 flex items-center justify-between gap-4 flex-wrap">
           <div className="flex items-center gap-3 flex-wrap">
+            <BackToModules />
             <Button variant="ghost" size="sm" onClick={onReset} className="gap-1.5">
               <ArrowLeft className="h-4 w-4" />
               Nova conferência
@@ -303,7 +305,7 @@ export const ResultsScreen = ({
               <ContextChip label="Registros" value={fmtCount(totalAnalisado)} accent />
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {/* Tutorial visual para orientar o usuário na geração do relatório GRL053 com os filtros aceitos. */}
             <Grl053FiltersDialog />
 
@@ -329,6 +331,9 @@ export const ResultsScreen = ({
           <ContextChip label="Empresa" value={empresa} />
           <ContextChip label="Cliente" value={cliente} />
           <ContextChip label="Registros" value={fmtCount(totalAnalisado)} accent />
+        </div>
+        <div className="mx-auto max-w-[1400px] px-6 pb-3">
+          <ModuleStorage module="GRL053" />
         </div>
       </header>
 
