@@ -94,13 +94,13 @@ it("filtra campos ocultos, ordena antes da paginação e preserva a análise se 
 
   fireEvent.change(screen.getByLabelText("Pesquisa global"), { target: { value: "registro-oculto" } });
   expect(firstContract()).toHaveTextContent("27");
-  expect(screen.getByText("1–1 de 1 candidatos")).toBeVisible();
+  expect(screen.getByText("1–1 de 1 contrato")).toBeVisible();
   const summary = screen.getByRole("region", { name: "Resumo da conciliação" });
   expect(within(summary).getByText("2", { exact: true })).toBeVisible();
   fireEvent.click(within(summary).getByRole("button", { name: "Ver selecionados" }));
-  expect(screen.getByText("1–2 de 2 candidatos")).toBeVisible();
+  expect(screen.getByText("1–2 de 2 contratos")).toBeVisible();
   fireEvent.click(within(summary).getByRole("button", { name: "Voltar à pesquisa" }));
-  expect(screen.getByText("1–1 de 1 candidatos")).toBeVisible();
+  expect(screen.getByText("1–1 de 1 contrato")).toBeVisible();
   fireEvent.click(within(summary).getByRole("button", { name: "Limpar seleção" }));
   expect(summary).not.toBeInTheDocument();
   expect(within(table).queryByRole("columnheader", { name: "Detalhes" })).not.toBeInTheDocument();
@@ -117,7 +117,7 @@ it("filtra campos ocultos, ordena antes da paginação e preserva a análise se 
   fireEvent.change(within(advanced).getByLabelText("Data final"), { target: { value: "2026-01-03" } });
   fireEvent.click(within(advanced).getByRole("button", { name: "Aplicar filtros" }));
   expect(firstContract()).toHaveTextContent("27");
-  expect(screen.getByText("1–1 de 1 candidatos")).toBeVisible();
+  expect(screen.getByText("1–1 de 1 contrato")).toBeVisible();
 
   const replacement = openImport();
   submitImport(replacement, spreadsheet("invalido.xlsx", ["OUTRO"], [["sem GRL019"]]));
@@ -159,9 +159,11 @@ it("salva visibilidade, ordem e fixação sem armazenar dados do relatório e re
 
 it("registra distribuição mista, preserva PTAX histórica e desfaz com confirmação", async () => {
   renderModule();
-  const brl = contract(21985, 100);
+  const brl = [...contract(21985, 100), "004"];
+  const usd = [...contract("00027", 50, "", "US$"), "004"];
+  const codedHeaders = [...headers.slice(0, 16), "COD.EMPRESA"];
   brl[9] = 10320;
-  submitImport(openImport(), spreadsheet("conciliacao.xlsx", headers, [brl, contract("00027", 50, "", "US$")]));
+  submitImport(openImport(), spreadsheet("conciliacao.xlsx", codedHeaders, [brl, usd]));
   await screen.findByRole("heading", { name: "conciliacao.xlsx" });
   const table = screen.getByRole("table");
   const row = (id: string) => within(screen.getByRole("checkbox", { name: new RegExp(`^Selecionar contrato ${id} `) }).closest("tr")!);
@@ -198,14 +200,30 @@ it("registra distribuição mista, preserva PTAX histórica e desfaz com confirm
   expect(row("00027").getByText("Parcial no módulo")).toBeVisible();
   expect(screen.getByRole("button", { name: "Histórico da sessão (1)" })).toBeVisible();
 
+  const renamed = [brl, usd].map((source) => source.map((value, index) => index === 5 ? "Cooperativa Renomeada" : value));
+  submitImport(openImport(), spreadsheet("reimportado.xlsx", codedHeaders, renamed));
+  await screen.findByRole("heading", { name: "reimportado.xlsx" });
+  expect(screen.getByRole("button", { name: "Histórico da sessão (1)" })).toBeVisible();
+
+  fireEvent.change(reference, { target: { value: "40,00" } });
+  expect(within(table).getAllByRole("row")[1]).toHaveTextContent("21985");
+  expect(row("21985").getByText("Valor exato")).toBeVisible();
+  expect(row("21985").getByText(/^R\$\s100,00$/)).toBeVisible();
+  expect(row("21985").getAllByText(/^R\$\s40,00$/)).toHaveLength(2);
+  expect(screen.getByText("Valor exato", { selector: "dt" }).nextElementSibling).toHaveTextContent("1");
+
   fireEvent.change(reference, { target: { value: "166,50" } });
   selected("00027");
   expect(confirm()).toBeDisabled();
   fireEvent.change(row("00027").getByRole("textbox", { name: /PTAX do contrato/ }), { target: { value: "4,50" } });
   expect(row("00027").getByRole("textbox", { name: /Valor a conciliar/ })).toHaveValue("166,50");
+  expect(row("00027").getByText(/^R\$\s166,50$/)).toBeVisible();
+  expect(screen.getByText("Valor exato", { selector: "dt" }).nextElementSibling).toHaveTextContent("1");
   expect(confirm()).toBeEnabled();
   fireEvent.click(confirm());
   expect(row("00027").getByText("Integral no módulo")).toBeVisible();
+  expect(screen.getByText("Contratos candidatos", { selector: "dt" }).nextElementSibling).toHaveTextContent("1");
+  expect(within(table).getAllByRole("row")).toHaveLength(3);
 
   fireEvent.click(screen.getByRole("button", { name: "Histórico da sessão (2)" }));
   const history = screen.getByRole("dialog", { name: "Histórico da sessão" });
@@ -236,3 +254,38 @@ it("mantém zeros à esquerda do formato original do Excel sem alterar o valor d
   const report = await readGrl019Report(file);
   expect(report.contratos[0]).toMatchObject({ contrato: "00027", original: { CONTRATO: 27 } });
 });
+
+it("mantém o contexto da primeira trading durante a pesquisa e libera ao limpar ou confirmar", async () => {
+  renderModule();
+  const first = contract("101", 30);
+  const second = contract("102", 20);
+  const missing = contract("103", 10);
+  second[10] = "Trading B";
+  missing[10] = "";
+  submitImport(openImport(), spreadsheet("tradings.xlsx", headers, [first, second, missing]));
+  await screen.findByRole("heading", { name: "tradings.xlsx" });
+  const checkbox = (id: string) => screen.getByRole("checkbox", { name: new RegExp(`^Selecionar contrato ${id} `) });
+  expect(checkbox("103")).toBeDisabled();
+  expect(screen.getByText("Trading ausente")).toBeVisible();
+
+  fireEvent.change(screen.getByLabelText("Valor recebido (R$)"), { target: { value: "50,00" } });
+  fireEvent.click(checkbox("101"));
+  expect(screen.getByText("Trading A", { selector: "strong" })).toBeVisible();
+  const search = screen.getByLabelText("Pesquisa global");
+  fireEvent.change(search, { target: { value: "Trading B" } });
+  expect(screen.getByText("Outra trading")).toBeVisible();
+  expect(checkbox("102")).toBeDisabled();
+  fireEvent.click(checkbox("102"));
+  expect(screen.getByRole("button", { name: "Confirmar conciliação" })).toBeDisabled();
+
+  fireEvent.change(search, { target: { value: "" } });
+  expect(checkbox("101")).toBeChecked();
+  fireEvent.click(screen.getByRole("button", { name: "Limpar seleção" }));
+  expect(checkbox("102")).toBeEnabled();
+
+  fireEvent.change(screen.getByLabelText("Valor recebido (R$)"), { target: { value: "20,00" } });
+  fireEvent.click(checkbox("102"));
+  expect(checkbox("101")).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Confirmar conciliação" }));
+  expect(checkbox("101")).toBeEnabled();
+}, 15_000);

@@ -9,6 +9,7 @@ export interface ContractSnapshot {
   key: string;
   contract: string;
   company: string;
+  companyCode: string;
   identity: string;
   currency: Moeda;
   negotiatedCents: number;
@@ -46,36 +47,115 @@ export interface DraftAllocation {
 }
 
 const normalizeId = (value: string) => value.normalize("NFC").trim().replace(/\s+/g, " ").toUpperCase();
-const contractKey = (contract: Grl019Contrato) => JSON.stringify([normalizeId(contract.empresa), normalizeId(contract.contrato)]);
+const normalizeCode = (value: string) => normalizeId(value).replace(/^0+(?=\d+$)/, "");
+
+export function tradingIssue(contract: Pick<Grl019Contrato, "trading">, payer: string | null) {
+  const linked = normalizeId(contract.trading ?? "");
+  if (!linked || /^(?:[-—–]+|0+)$/.test(linked)) return "Trading ausente no vínculo comercial (AT).";
+  if (payer && linked !== normalizeId(payer)) return "O contrato pertence a outra trading pagadora.";
+  return null;
+}
+
+interface IdentityScope {
+  contract: Grl019Contrato;
+  owner: string;
+  code: string;
+  name: string;
+  number: string;
+}
+
+interface LedgerEntry {
+  snapshot: ContractSnapshot;
+  code: string;
+  names: Set<string>;
+  units: number;
+}
+
+function byContractNumber<T>(items: Iterable<T>, numberOf: (item: T) => string) {
+  const byNumber = new Map<string, T[]>();
+  for (const item of items) {
+    const number = numberOf(item);
+    const related = byNumber.get(number);
+    if (related) related.push(item);
+    else byNumber.set(number, [item]);
+  }
+  return byNumber;
+}
+
+function matchesLedger(scope: IdentityScope, entry: LedgerEntry) {
+  return scope.code && entry.code ? scope.code === entry.code : entry.names.has(scope.name);
+}
+
+function contractDivergences(scope: IdentityScope, confirmed: ContractSnapshot) {
+  const { contract, owner } = scope;
+  const fields: string[] = [];
+  if (confirmed.identity !== owner || normalizeId(confirmed.contract) !== normalizeId(contract.contrato)) {
+    fields.push("identificação");
+  }
+  if (confirmed.currency !== contract.moeda) fields.push("moeda");
+  if (confirmed.negotiatedCents !== contract.valorNegociacaoCents) fields.push("valor AJ");
+  if (tradingIssue(contract, confirmed.trading) ||
+      normalizeId(confirmed.linkedContract) !== normalizeId(contract.contratoVinculado)) {
+    fields.push("vínculo comercial");
+  }
+  return fields;
+}
 
 export function makeAccounts(contracts: Grl019Contrato[], history: Reconciliation[], columns: ReportColumn[] = []) {
-  const counts = new Map<string, number>();
-  for (const contract of contracts) {
-    const key = contractKey(contract);
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
+  const scopes = contracts.map((contract) => ({
+    contract,
+    owner: JSON.stringify([normalizeId(contract.codClifor), contract.cpfCnpj.replace(/\D/g, ""),
+      contract.codClifor || contract.cpfCnpj ? "" : normalizeId(contract.agricultor)]),
+    code: normalizeCode(String(getCol(contract.original, ["COD.EMPRESA"]) ?? "")),
+    name: normalizeId(contract.empresa),
+    number: normalizeCode(contract.contrato),
+  }));
+  const imported = byContractNumber(scopes, ({ number }) => number);
 
-  const historical = new Map<string, { snapshot: ContractSnapshot; units: number }>();
+  const ledger = new Map<string, LedgerEntry>();
   for (const payment of history) {
     for (const item of payment.allocations) {
-      const previous = historical.get(item.contract.key);
-      historical.set(item.contract.key, { snapshot: item.contract, units: (previous?.units ?? 0) + item.units });
+      const snapshot = item.contract;
+      const previous = ledger.get(snapshot.key);
+      const names = previous?.names ?? new Set<string>();
+      if (snapshot.company) names.add(normalizeId(snapshot.company));
+      ledger.set(snapshot.key, {
+        snapshot, names, code: snapshot.companyCode || previous?.code || "", units: (previous?.units ?? 0) + item.units,
+      });
     }
   }
-
-  const criticalHeaders = ["CONTRATO", "EMPRESA", "MOEDA", "VALOR NEGOCIAÇÃO"];
-  const ambiguousLayout = criticalHeaders.some((name) => columns.filter(({ label }) => normalizeId(label) === name).length > 1);
+  const historical = byContractNumber(ledger.values(), ({ snapshot }) => normalizeCode(snapshot.contract));
+  const criticalHeaders = ["CONTRATO", "COD.EMPRESA", "EMPRESA", "MOEDA", "VALOR NEGOCIAÇÃO", "CONTRATO VINCULADO"];
+  const duplicates = (header: string) => columns.filter(({ label }) => normalizeId(label) === header).length > 1;
+  const ambiguousLayout = criticalHeaders.some(duplicates);
+  const ambiguousTrading = duplicates("CLIFOR CONTR. VINCULADO");
   const accounts = new Map<Grl019Contrato, ContractAccount>();
-  for (const contract of contracts) {
-    const key = contractKey(contract);
+
+  for (const scope of scopes) {
+    const { contract, code, name, number } = scope;
+    const peers = imported.get(number)!;
+    const currentMatches = peers.filter((peer) => code && peer.code ? code === peer.code : !!name && name === peer.name);
+    const candidates = historical.get(number) ?? [];
+    const previousMatches = candidates.filter((entry) => matchesLedger(scope, entry));
+    const previous = previousMatches[0];
+    // Com código ausente em algum lado, um nome novo só é seguro se o registro anterior
+    // tiver uma associação inequívoca a outro contrato neste mesmo relatório.
+    const unresolved = candidates.some((entry) => {
+      if (matchesLedger(scope, entry) || (code && entry.code && (previous || !entry.names.has(name)))) return false;
+      const matches = peers.filter((peer) => matchesLedger(peer, entry));
+      return matches.length !== 1 || contractDivergences(matches[0], entry.snapshot).length > 0;
+    });
     const cents = contract.valorNegociacaoCents;
     const units = cents === null ? null : cents * (contract.moeda === "USD" ? USD_UNITS_PER_CENT : 1);
 
     let issue: string | null = null;
-    if (ambiguousLayout) issue = "O relatório contém cabeçalhos financeiros ou de identificação duplicados.";
-    else if (!contract.empresa || !contract.contrato) issue = "Informe um relatório com cooperativa e contrato identificados.";
-    else if (counts.get(key) > 1) issue = "O contrato aparece mais de uma vez na mesma cooperativa.";
-    else if (!contract.moeda) issue = "Moeda do contrato não reconhecida.";
+    if (ambiguousTrading) issue = "Trading ambígua: o cabeçalho de vínculo (AT) aparece mais de uma vez.";
+    else if (ambiguousLayout) issue = "O relatório contém cabeçalhos financeiros ou de identificação duplicados.";
+    else if ((!code && !name) || !number) issue = "Informe um relatório com cooperativa e contrato identificados.";
+    else if (currentMatches.length > 1) issue = "O contrato aparece mais de uma vez na mesma cooperativa.";
+    else if (previousMatches.length > 1 || unresolved || (previous && peers.filter((peer) => matchesLedger(peer, previous)).length > 1)) {
+      issue = "Identificação ambígua ante o histórico. Confira o código da cooperativa e o número do contrato.";
+    } else if (!contract.moeda) issue = "Moeda do contrato não reconhecida.";
     else if (units === null || units <= 0 || !Number.isSafeInteger(units)) issue = "Valor de negociação inválido para conciliação.";
 
     if (issue) {
@@ -83,25 +163,32 @@ export function makeAccounts(contracts: Grl019Contrato[], history: Reconciliatio
       continue;
     }
 
-    const companyCode = String(getCol(contract.original, ["COD.EMPRESA"]) ?? "");
-    const owner = contract.codClifor || contract.cpfCnpj.replace(/\D/g, "") || normalizeId(contract.agricultor);
-    const identity = JSON.stringify([normalizeId(companyCode), owner]);
+    const id = normalizeId(contract.contrato);
     const snapshot: ContractSnapshot = {
-      key, contract: contract.contrato, company: contract.empresa, identity,
+      key: previous?.snapshot.key ?? JSON.stringify(code ? ["code", code, id] : ["name", name, id]),
+      contract: contract.contrato, company: contract.empresa, companyCode: code || previous?.code || "", identity: scope.owner,
       currency: contract.moeda, negotiatedCents: cents, linkedContract: contract.contratoVinculado, trading: contract.trading,
     };
-    const previous = historical.get(key);
-    if (previous && (previous.snapshot.currency !== snapshot.currency ||
-        previous.snapshot.negotiatedCents !== snapshot.negotiatedCents || previous.snapshot.identity !== identity)) {
-      accounts.set(contract, { snapshot: null, balance: null, paid: 0, issue: "O relatório diverge do contrato já conciliado nesta sessão." });
+    const divergences = previous ? contractDivergences(scope, previous.snapshot) : [];
+    if (divergences.length) {
+      accounts.set(contract, {
+        snapshot: null, balance: null, paid: 0,
+        issue: `O relatório diverge do contrato já conciliado nesta sessão: ${divergences.join(", ")}.`,
+      });
       continue;
     }
 
     const paid = previous?.units ?? 0;
     const balance = units - paid;
-    accounts.set(contract, { snapshot, balance, paid, issue: balance === 0 ? "Saldo no módulo já conciliado integralmente." : null });
+    issue = tradingIssue(contract, null) ?? (balance === 0 ? "Saldo no módulo já conciliado integralmente." : null);
+    accounts.set(contract, { snapshot, balance, paid, issue });
   }
   return accounts;
+}
+
+export function availableBalanceCents(account: ContractAccount | undefined, rate: number | null) {
+  if (account?.issue || !account?.snapshot || !account.balance) return null;
+  return brlFromUnits(account.balance, account.snapshot.currency, rate);
 }
 
 type Selection = ReadonlyMap<Grl019Contrato, string | null>;
@@ -112,6 +199,7 @@ export function distribute(
 ) {
   const drafts = new Map<Grl019Contrato, DraftAllocation>();
   const allocations: Allocation[] = [];
+  const payer = selected.keys().next().value?.trading ?? null;
   const manual = new Map<Grl019Contrato, number | null>();
   let available = BigInt(received ?? 0);
   for (const [contract, text] of selected) {
@@ -127,7 +215,7 @@ export function distribute(
     const account = accounts.get(contract);
     const snapshot = account?.snapshot;
     const rate = snapshot?.currency === "USD" ? (rates.get(contract) ?? null) : null;
-    const maximum = snapshot ? brlFromUnits(account.balance, snapshot.currency, rate) : null;
+    const maximum = availableBalanceCents(account, rate);
     const unassigned = Number(available > 0n ? available : 0n);
     const cents = input !== null
       ? manual.get(contract) ?? null
@@ -141,7 +229,7 @@ export function distribute(
       ? cents === maximum ? account.balance : unitsFromBrl(cents, snapshot.currency, rate)
       : null;
 
-    let issue = account?.issue ?? null;
+    let issue = account?.issue ?? tradingIssue(contract, payer);
     if (!issue && !snapshot) issue = "Contrato indisponível para conciliação.";
     if (!issue && snapshot.currency === "USD" && rate === null) issue = "Informe uma PTAX válida e positiva.";
     if (!issue && (cents === null || cents <= 0)) issue = "Informe um valor positivo com até duas casas decimais.";

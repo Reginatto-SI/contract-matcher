@@ -9,6 +9,7 @@ export interface SessionCandidate extends Candidato {
   account: ContractAccount;
   draft?: DraftAllocation;
   ptaxMicros: number | null;
+  selectionIssue: string | null;
 }
 
 type SystemColumn = {
@@ -27,11 +28,15 @@ export const allocationColumnIds = ["system:allocation", "system:ptax", "system:
 export const systemColumns: SystemColumn[] = [
   { id: "system:status", label: "SITUAÇÃO DA ANÁLISE", value: (row) => {
     if (row.draft?.balanceAfter != null) return row.draft.balanceAfter === 0 ? "Integral prevista" : "Parcial prevista";
-    if (row.account.paid > 0) return row.account.balance === 0 ? "Integral no módulo" : "Parcial no módulo";
+    if (row.account.paid > 0 && row.account.balance === 0) return "Integral no módulo";
+    if (row.account.issue?.startsWith("Trading ambígua")) return "Trading ambígua";
+    if (row.account.issue?.startsWith("Trading ausente")) return "Trading ausente";
     if (row.account.issue) return "Bloqueado";
+    if (row.selectionIssue) return "Outra trading";
+    if (row.account.paid > 0 && !row.exato) return "Parcial no módulo";
     return row.exato ? "Valor exato" : row.alertas.length ? "Revisar" : "Candidato";
   } },
-  { id: "system:converted", label: "VALOR CONVERTIDO", monetary: true, value: (row) => row.comparavelCents },
+  { id: "system:converted", label: "SALDO DISPONÍVEL EM BRL", monetary: true, value: (row) => row.comparavelCents },
   { id: "system:difference", label: "DIFERENÇA", monetary: true, value: (row) => row.diferencaCents },
   { id: "system:allocation", label: "VALOR A CONCILIAR", monetary: true, value: (row) => row.draft?.cents ?? null },
   { id: "system:ptax", label: "PTAX NEGOCIADA", value: (row) => row.ptaxMicros === null ? null : row.ptaxMicros / PTAX_SCALE },

@@ -20,7 +20,7 @@ import type { Grl019Report, ReportColumn } from "@/lib/grl019/report";
 import { buildCandidatos, candidateSearch, listTradings } from "@/lib/grl019/reconcile";
 import type { Grl019Contrato } from "@/lib/grl019/parse";
 import { formatCents, parseAmountCents, parsePtaxMicros, PTAX_SCALE } from "@/lib/grl019/money";
-import { distribute, makeAccounts, type Reconciliation } from "@/lib/grl019/session";
+import { availableBalanceCents, distribute, makeAccounts, tradingIssue, type Reconciliation } from "@/lib/grl019/session";
 import {
   allocationColumnIds, cellText, mergePreferences, normalizeSearch, originalSearchText, preferenceKey, readPreferences, sortCandidates, systemColumns,
   type ColumnPreference, type ColumnSort, type SessionCandidate,
@@ -90,6 +90,7 @@ export default function Grl019() {
     return [contract, contract.moeda === "USD" ? (override ? parsePtaxMicros(override) : commonRate) : null];
   })), [report, ptaxOverrides, commonRate]);
   const accounts = useMemo(() => makeAccounts(report?.contratos ?? [], history, report?.columns), [report, history]);
+  const payer = selected.keys().next().value?.trading ?? null;
   const distribution = useMemo(() => distribute(selected, accounts, rates, referenciaCents), [selected, accounts, rates, referenciaCents]);
   const allCandidates = useMemo(() => report ? buildCandidatos(report.contratos, {
     trading: null, referenciaCents, ptax: null, busca: "",
@@ -97,7 +98,8 @@ export default function Grl019() {
       const rate = rates.get(contract);
       return rate ? rate / PTAX_SCALE : null;
     },
-  }) : [], [report, rates, referenciaCents]);
+    balanceFor: (contract) => tradingIssue(contract, payer) ? null : availableBalanceCents(accounts.get(contract), rates.get(contract) ?? null),
+  }) : [], [report, rates, referenciaCents, accounts, payer]);
   const rowIds = useMemo(() => new Map(report?.contratos.map((contract, index) => [contract, index])), [report]);
   const onlySelected = showSelected && selected.size > 0;
   const candidates = useMemo(() => {
@@ -111,7 +113,8 @@ export default function Grl019() {
       const draft = distribution.drafts.get(contract);
       if (onlySelected ? !draft : (trading !== null && contract.trading !== trading) || !matchesAdvanced(contract)) return [];
       const row: SessionCandidate = {
-        ...candidate, rowId: rowIds.get(contract)!, account: accounts.get(contract)!, draft, ptaxMicros: rates.get(contract) ?? null,
+        ...candidate, rowId: rowIds.get(contract)!, account: accounts.get(contract)!, draft,
+        ptaxMicros: rates.get(contract) ?? null, selectionIssue: tradingIssue(contract, payer),
       };
       if (onlySelected || !query || matchesContract(contract) || searchIndex?.get(contract)?.includes(query)) return [row];
       return systemColumns.some((column) => {
@@ -119,15 +122,17 @@ export default function Grl019() {
         return value !== "—" && normalizeSearch(value).includes(query);
       }) ? [row] : [];
     });
-  }, [report, allCandidates, advanced, search, searchIndex, trading, accounts, distribution.drafts, rates, rowIds, onlySelected]);
+  }, [report, allCandidates, advanced, search, searchIndex, trading, accounts, distribution.drafts, rates, rowIds, onlySelected, payer]);
 
   const sorted = useMemo(() => sort ? sortCandidates(candidates, columnById.get(sort.id), sort.direction) : candidates,
     [candidates, columnById, sort]);
   const metrics = useMemo(() => {
-    const totals = { exact: 0, unlinked: 0, noPtax: 0 };
+    const totals = { available: 0, exact: 0, unlinked: 0, noPtax: 0 };
     for (const row of candidates) {
+      if (tradingIssue(row.contrato, null)) totals.unlinked++;
+      if (row.account.issue || row.selectionIssue) continue;
+      totals.available++;
       if (row.exato) totals.exact++;
-      if (!row.contrato.trading) totals.unlinked++;
       if (row.contrato.moeda === "USD" && row.ptaxMicros === null) totals.noPtax++;
     }
     return totals;
@@ -149,7 +154,7 @@ export default function Grl019() {
   }
 
   function selectContract(contract: Grl019Contrato, checked: boolean) {
-    if (checked && accounts.get(contract)?.issue) return;
+    if (checked && (accounts.get(contract)?.issue || tradingIssue(contract, payer))) return;
     if (checked) confirming.current = false;
     if (!checked && selected.size === 1) {
       setShowSelected(false);
@@ -158,7 +163,8 @@ export default function Grl019() {
     setSelected((previous) => {
       const next = new Map(previous);
       if (checked) {
-        if (!next.has(contract)) next.set(contract, null);
+        const currentPayer = previous.keys().next().value?.trading ?? null;
+        if (!next.has(contract) && !tradingIssue(contract, currentPayer)) next.set(contract, null);
       } else next.delete(contract);
       return next;
     });
@@ -233,7 +239,7 @@ export default function Grl019() {
         </Card>
 
         <div className="grid grid-cols-2 gap-2 lg:grid-cols-4 lg:gap-4">
-          <Kpi icon={ListChecks} label="Contratos candidatos" value={report ? candidates.length : null} tone="bg-primary-soft text-primary" />
+          <Kpi icon={ListChecks} label="Contratos candidatos" value={report ? metrics.available : null} tone="bg-primary-soft text-primary" />
           <Kpi icon={CheckCircle2} label="Valor exato" value={report ? metrics.exact : null} tone="bg-success-soft text-success" />
           <Kpi icon={Unlink} label="Sem vínculo" value={report ? metrics.unlinked : null} tone="bg-warning-soft text-amber-800" />
           <Kpi icon={AlertTriangle} label="USD sem PTAX" value={report ? metrics.noPtax : null} tone="bg-destructive-soft text-destructive" />
@@ -298,7 +304,7 @@ export default function Grl019() {
         </Card>
       </main>
       {selected.size > 0 && <ReconciliationBar count={selected.size} received={referenciaCents}
-        assigned={distribution.assignedCents} difference={distribution.differenceCents} issue={distribution.issue}
+        payer={payer} assigned={distribution.assignedCents} difference={distribution.differenceCents} issue={distribution.issue}
         canConfirm={distribution.canConfirm} onlySelected={onlySelected}
         onToggleSelected={() => { setShowSelected(!onlySelected); setPage(0); }}
         onClear={clearSelection} onConfirm={confirmReconciliation} />}

@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 interface Props {
   count: number;
   received: number | null;
+  payer: string | null;
   assigned: number | null;
   difference: number | null;
   issue: string | null;
@@ -16,7 +17,7 @@ interface Props {
   onConfirm: () => void;
 }
 
-export function ReconciliationBar({ count, received, assigned, difference, issue, canConfirm, onlySelected, onToggleSelected, onClear, onConfirm }: Props) {
+export function ReconciliationBar({ count, received, payer, assigned, difference, issue, canConfirm, onlySelected, onToggleSelected, onClear, onConfirm }: Props) {
   return (
     <section aria-label="Resumo da conciliação" className="fixed inset-x-0 bottom-0 z-30 border-t bg-card shadow-lg">
       <div className="mx-auto max-w-[1440px] space-y-2 px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 sm:px-6">
@@ -38,6 +39,7 @@ export function ReconciliationBar({ count, received, assigned, difference, issue
             </Button>
           </div>
         </div>
+        {payer && <p className="break-words text-xs text-muted-foreground">Trading pagadora: <strong>{payer}</strong></p>}
         {issue && <p className="break-words text-xs text-amber-900" aria-live="polite">{issue}</p>}
       </div>
     </section>

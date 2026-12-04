@@ -3,10 +3,12 @@ import { parseGrl019, toCents, type Grl019Contrato } from "@/lib/grl019/parse";
 import { distribute, makeAccounts, type Reconciliation } from "@/lib/grl019/session";
 import { amountInput, parseAmountCents, parsePtaxMicros, formatCents } from "@/lib/grl019/money";
 
-function contract(id: string, aj: number, currency = "R$", company = "Cooperativa A") {
+function contract(id: string, aj: number, currency = "R$", company = "Cooperativa A",
+  options: { code?: string | number; trading?: string; linked?: string; owner?: string } = {}) {
   return parseGrl019([{
     CONTRATO: id, EMPRESA: company, MOEDA: currency, "TP FATURAMENTO": "RECEBIMENTO", "VALOR NEGOCIAÇÃO": aj,
-    "CLIFOR CONTR. VINCULADO": "Trading A",
+    "COD.EMPRESA": options.code, "CLIFOR CONTR. VINCULADO": options.trading ?? "Trading A",
+    "CONTRATO VINCULADO": options.linked ?? "", "COD.CLIFOR": options.owner,
   }]).contratos[0];
 }
 
@@ -108,4 +110,67 @@ it("converte centavos, valores de origem e taxas sem aceitar dígitos inválidos
   expect(toCents(true)).toBeNull();
   expect(amountInput(9007199254740991)).toBe("90071992547409,91");
   expect(formatCents(-1)).toMatch(/-R\$\s0,01/);
+});
+
+it("bloqueia no motor uma distribuição exata que mistura tradings distintas", () => {
+  const first = contract("1", 100);
+  const other = contract("2", 50, "R$", "Cooperativa A", { trading: "Trading B" });
+  const same = contract("3", 50, "R$", "Cooperativa A", { trading: "trading  A" });
+  const missing = contract("4", 10, "R$", "Cooperativa A", { trading: "" });
+  const accounts = makeAccounts([first, other, same, missing], []);
+  expect(distribute(new Map([[first, null], [other, null]]), accounts, new Map(), 15000))
+    .toMatchObject({ canConfirm: false, differenceCents: 0, issue: expect.stringMatching(/outra trading/) });
+  expect(distribute(new Map([[first, null], [same, null]]), accounts, new Map(), 15000).canConfirm).toBe(true);
+  expect(distribute(new Map([[missing, "10,00"]]), accounts, new Map(), 1000).issue).toMatch(/Trading ausente/);
+
+  const repeatedAt = Array.from({ length: 2 }, (_, id) => ({
+    id: String(id), key: String(id), label: "CLIFOR CONTR. VINCULADO", date: false, date1904: false,
+  }));
+  expect(makeAccounts([first], [], repeatedAt).get(first).issue).toMatch(/Trading ambígua/);
+});
+
+it("mantém o mesmo contrato pelo código da cooperativa e trata o mesmo número em outras cooperativas", () => {
+  const original = contract("100", 100, "R$", "Cooperativa A", { code: "004" });
+  const first = distribute(new Map([[original, null]]), makeAccounts([original], []), new Map(), 6000);
+  const history = [payment(first.allocations)];
+  const renamed = contract("100", 100, "R$", "Nova denominação", { code: 4 });
+  const other = contract("100", 100, "R$", "Cooperativa B", { code: 5 });
+  const accounts = makeAccounts([renamed, other], history);
+  expect(accounts.get(renamed)).toMatchObject({ balance: 4000, paid: 6000, issue: null });
+  expect(accounts.get(other)).toMatchObject({ balance: 10000, paid: 0, issue: null });
+  expect(accounts.get(renamed).snapshot.key).toBe(first.allocations[0].contract.key);
+
+  const changedCode = contract("100", 100, "R$", "Cooperativa A", { code: 5 });
+  expect(makeAccounts([changedCode], history).get(changedCode).issue).toMatch(/ambígua/);
+});
+
+it("mantém o fallback inequívoco e bloqueia a troca de nome sem código ou possível duplicata", () => {
+  const original = contract("100", 100);
+  const first = distribute(new Map([[original, null]]), makeAccounts([original], []), new Map(), 6000);
+  const history = [payment(first.allocations)];
+  const unknown = contract("100", 100, "R$", "Cooperativa Renomeada");
+  expect(makeAccounts([unknown], history).get(unknown).issue).toMatch(/ambígua/);
+  expect(makeAccounts([original, unknown], history).get(unknown).balance).toBe(10000);
+  const conflictingPeer = contract("100", 110);
+  expect(makeAccounts([conflictingPeer, unknown], history).get(unknown).issue).toMatch(/ambígua/);
+
+  const withCode = contract("100", 100, "R$", "Cooperativa A", { code: 4 });
+  const accounts = makeAccounts([withCode], history);
+  expect(accounts.get(withCode).balance).toBe(4000);
+  const second = distribute(new Map([[withCode, null]]), accounts, new Map(), 1000);
+  const renamed = contract("100", 100, "R$", "Cooperativa Renomeada", { code: 4 });
+  expect(makeAccounts([renamed], [...history, payment(second.allocations)]).get(renamed).balance).toBe(3000);
+
+  const codesMissingAndPresent = makeAccounts([original, withCode], history);
+  expect(codesMissingAndPresent.get(original).issue).toMatch(/mais de uma vez/);
+  expect(codesMissingAndPresent.get(withCode).issue).toMatch(/mais de uma vez/);
+});
+
+it("sinaliza mudança de agricultor, moeda, AJ, AS e AT na reimportação", () => {
+  const original = contract("100", 100, "R$", "Cooperativa A", { code: 4, linked: "002", owner: "10" });
+  const first = distribute(new Map([[original, null]]), makeAccounts([original], []), new Map(), 6000);
+  const changed = contract("100", 200, "USD", "Cooperativa A", { code: 4, linked: "003", owner: "11", trading: "Trading B" });
+  expect(makeAccounts([changed], [payment(first.allocations)]).get(changed)).toMatchObject({
+    snapshot: null, balance: null, issue: expect.stringMatching(/identificação, moeda, valor AJ, vínculo comercial/),
+  });
 });

@@ -109,20 +109,21 @@ export function ContractsTable({
           <TableBody>
             {pageRows.map((row) => {
               const selected = !!row.draft;
+              const block = row.account.issue ?? row.selectionIssue;
               const description = `${row.contrato.contrato} · ${row.contrato.empresa}`;
               const highlight = selected ? "bg-primary-soft" : row.exato ? "bg-success-soft" : "";
               return (
                 <TableRow key={row.rowId} className={cn("group", highlight)}>
                   <TableCell className={cn("sticky left-0 z-10 border-b border-r bg-card px-0 py-2 text-center", highlight)}
-                    title={row.account.issue ?? `Contrato ${description}`}>
-                    <Checkbox checked={selected} disabled={!!row.account.issue && !selected}
+                    title={block ?? `Contrato ${description}`}>
+                    <Checkbox checked={selected} disabled={!!block && !selected}
                       aria-label={`Selecionar contrato ${description}`}
-                      aria-description={row.account.issue ?? undefined}
+                      aria-description={block ?? undefined}
                       onCheckedChange={(checked) => onSelect(row.contrato, checked === true)} />
                   </TableCell>
                   {tableColumns.map(({ column, left, monetary }) => {
                     const text = cellText(row, column);
-                    const issue = row.account.issue ?? row.alertas.join(" · ");
+                    const issue = block ?? row.alertas.join(" · ");
                     const tooltip = column.id === "system:status" && issue ? issue
                       : column.id === "system:balance" && row.account.balance !== null && row.contrato.moeda === "USD"
                         ? exactUsd(row.account.balance) : text || undefined;
@@ -152,7 +153,7 @@ export function ContractsTable({
                           <Badge variant={issue ? "outline" : "secondary"}
                             className={cn("whitespace-normal", row.account.paid > 0 && row.account.balance === 0 && "bg-success-soft text-success",
                               row.exato && !row.account.issue && "bg-success-soft text-success",
-                              row.account.issue && row.account.balance !== 0 && "border-warning text-foreground")}>
+                              block && row.account.balance !== 0 && "border-warning text-foreground")}>
                             {text}
                           </Badge>
                         ) : (
@@ -176,7 +177,7 @@ export function ContractsTable({
       {rows.length === 0 && (
         <div className="flex flex-col items-center gap-2 px-4 py-10 text-center">
           <FileSearch aria-hidden="true" className="mb-1 size-7 text-muted-foreground" />
-          <p className="font-medium">{imported ? "Nenhum candidato encontrado" : "Nenhum relatório importado"}</p>
+          <p className="font-medium">{imported ? "Nenhum contrato encontrado" : "Nenhum relatório importado"}</p>
           <p className="text-sm text-muted-foreground">
             {imported ? "Revise os filtros para ampliar a pesquisa." : "Importe o GRL019 original do Maxicon para consultar os contratos."}
           </p>
@@ -184,7 +185,7 @@ export function ContractsTable({
       )}
       {rows.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3">
-          <p className="text-sm tabular-nums text-muted-foreground">{start + 1}–{start + pageRows.length} de {rows.length} candidatos</p>
+          <p className="text-sm tabular-nums text-muted-foreground">{start + 1}–{start + pageRows.length} de {rows.length} {rows.length === 1 ? "contrato" : "contratos"}</p>
           <nav aria-label="Paginação de contratos" className="flex items-center gap-2">
             <Button size="icon" variant="outline" className="size-8" aria-label="Página anterior" disabled={safePage === 0}
               onClick={() => onPageChange(safePage - 1)}><ChevronLeft aria-hidden="true" /></Button>

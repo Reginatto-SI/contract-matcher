@@ -41,6 +41,7 @@ export interface CandidatoFiltros {
   ptax: number | null;
   busca: string;
   ptaxFor?: (contract: Grl019Contrato) => number | null;
+  balanceFor?: (contract: Grl019Contrato) => number | null;
 }
 
 const norm = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -64,7 +65,7 @@ export function buildCandidatos(contratos: Grl019Contrato[], f: CandidatoFiltros
     .map<Candidato>((c) => {
       const rate = f.ptaxFor ? f.ptaxFor(c) : f.ptax;
       const ptax = c.moeda === "USD" ? rate : null;
-      const comparavelCents = valorComparavelCents(c, ptax);
+      const comparavelCents = f.balanceFor ? f.balanceFor(c) : valorComparavelCents(c, ptax);
       const diferencaCents =
         comparavelCents !== null && f.referenciaCents !== null ? comparavelCents - f.referenciaCents : null;
       const alertas: string[] = [];
