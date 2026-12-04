@@ -14,6 +14,28 @@ export type Database = {
   }
   public: {
     Tables: {
+      grl019_auth_state: {
+        Row: {
+          id: number
+          updated_at: string
+          user_id: string | null
+          version: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          id?: number
+          updated_at?: string
+          user_id?: string | null
+          version?: string | null
+        }
+        Update: {
+          id?: number
+          updated_at?: string
+          user_id?: string | null
+          version?: string | null
+        }
+        Relationships: []
+      }
       grl019_conciliacoes: {
         Row: {
           allocations: NonNullable<Json>
@@ -21,6 +43,7 @@ export type Database = {
           created_at: string
           id: string
           received_cents: number
+          reversed_at: string | null
         }
         ComputedFields: never
         Insert: {
@@ -29,6 +52,7 @@ export type Database = {
           created_at?: string
           id: string
           received_cents: number
+          reversed_at?: string | null
         }
         Update: {
           allocations?: NonNullable<Json>
@@ -36,6 +60,113 @@ export type Database = {
           created_at?: string
           id?: string
           received_cents?: number
+          reversed_at?: string | null
+        }
+        Relationships: []
+      }
+      grl019_contratos: {
+        Row: {
+          company: string
+          contract: string
+          currency: string
+          import_id: string
+          key: string
+          negotiated_units: number
+          trading: string | null
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          company?: string
+          contract: string
+          currency: string
+          import_id: string
+          key: string
+          negotiated_units: number
+          trading?: string | null
+          updated_at?: string
+        }
+        Update: {
+          company?: string
+          contract?: string
+          currency?: string
+          import_id?: string
+          key?: string
+          negotiated_units?: number
+          trading?: string | null
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      grl019_imports: {
+        Row: {
+          arquivo: string
+          expedicoes: number
+          id: string
+          imported_at: string
+          recebimentos: number
+          report: string | null
+          total_arquivo: number
+        }
+        ComputedFields: never
+        Insert: {
+          arquivo: string
+          expedicoes?: number
+          id: string
+          imported_at?: string
+          recebimentos?: number
+          report?: string | null
+          total_arquivo?: number
+        }
+        Update: {
+          arquivo?: string
+          expedicoes?: number
+          id?: string
+          imported_at?: string
+          recebimentos?: number
+          report?: string | null
+          total_arquivo?: number
+        }
+        Relationships: []
+      }
+      grl019_login_attempts: {
+        Row: {
+          attempted_at: string
+          id: number
+          ip: string
+          ok: boolean
+        }
+        ComputedFields: never
+        Insert: {
+          attempted_at?: string
+          id?: number
+          ip: string
+          ok: boolean
+        }
+        Update: {
+          attempted_at?: string
+          id?: number
+          ip?: string
+          ok?: boolean
+        }
+        Relationships: []
+      }
+      grl019_preferencias: {
+        Row: {
+          columns: NonNullable<Json>
+          id: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          columns?: NonNullable<Json>
+          id?: string
+          updated_at?: string
+        }
+        Update: {
+          columns?: NonNullable<Json>
+          id?: string
+          updated_at?: string
         }
         Relationships: []
       }
@@ -44,7 +175,25 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
-      [_ in never]: never
+      grl019_confirmar: {
+        Args: { p_allocations: Json; p_id: string; p_received_cents: number }
+        Returns: string
+      }
+      grl019_estornar: { Args: { p_id: string }; Returns: string }
+      grl019_is_team: { Args: Record<PropertyKey, never>; Returns: boolean }
+      grl019_registrar_importacao: {
+        Args: {
+          p_arquivo: string
+          p_contratos: Json
+          p_expedicoes: number
+          p_id: string
+          p_recebimentos: number
+          p_report: string
+          p_total: number
+        }
+        Returns: string
+      }
+      grl019_session_ok: { Args: Record<PropertyKey, never>; Returns: boolean }
     }
     Enums: {
       [_ in never]: never

@@ -82,6 +82,15 @@ export function mergePreferences(columns: ViewColumn[], saved: ColumnPreference[
 
 export const preferenceKey = "grl019.column-preferences.v1";
 
+export function sanitizePreferences(stored: unknown): ColumnPreference[] {
+  if (!Array.isArray(stored)) return [];
+  return stored.flatMap((item: unknown) => {
+    if (typeof item !== "object" || item === null || !("id" in item) || typeof item.id !== "string" ||
+        !("visible" in item) || typeof item.visible !== "boolean" || !("pinned" in item) || typeof item.pinned !== "boolean") return [];
+    return [{ id: item.id, visible: item.visible, pinned: item.pinned }];
+  });
+}
+
 export function readPreferences(): ColumnPreference[] {
   try {
     const stored: unknown = JSON.parse(localStorage.getItem(preferenceKey) ?? "[]");

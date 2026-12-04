@@ -11,13 +11,14 @@ interface Props {
   difference: number | null;
   issue: string | null;
   canConfirm: boolean;
+  busy: boolean;
   onlySelected: boolean;
   onToggleSelected: () => void;
   onClear: () => void;
   onConfirm: () => void;
 }
 
-export function ReconciliationBar({ count, received, payer, assigned, difference, issue, canConfirm, onlySelected, onToggleSelected, onClear, onConfirm }: Props) {
+export function ReconciliationBar({ count, received, payer, assigned, difference, issue, canConfirm, busy, onlySelected, onToggleSelected, onClear, onConfirm }: Props) {
   return (
     <section aria-label="Resumo da conciliação" className="fixed inset-x-0 bottom-0 z-30 border-t bg-card shadow-lg">
       <div className="mx-auto max-w-[1440px] space-y-2 px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 sm:px-6">
@@ -33,9 +34,9 @@ export function ReconciliationBar({ count, received, payer, assigned, difference
             <Button type="button" variant="ghost" size="sm" aria-pressed={onlySelected} onClick={onToggleSelected}>
               <ListFilter aria-hidden="true" />{onlySelected ? "Voltar à pesquisa" : "Ver selecionados"}
             </Button>
-            <Button type="button" variant="ghost" size="sm" onClick={onClear}>Limpar seleção</Button>
-            <Button type="button" size="sm" disabled={!canConfirm} onClick={onConfirm}>
-              <CheckCircle2 aria-hidden="true" />Confirmar conciliação
+            <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onClear}>Limpar seleção</Button>
+            <Button type="button" size="sm" disabled={!canConfirm || busy} aria-busy={busy} onClick={onConfirm}>
+              <CheckCircle2 aria-hidden="true" />{busy ? "Salvando…" : "Confirmar conciliação"}
             </Button>
           </div>
         </div>

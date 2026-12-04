@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { loadHistory, saveReconciliation } from "@/lib/grl019/history-store";
+import {
+  cloudErrorMessage, confirmOnServer, loadHistory, loadLatestImport, loadSharedPreferences, reverseOnServer, saveImport, saveSharedPreferences,
+} from "@/lib/grl019/history-store";
 import { AlertTriangle, CheckCircle2, FileSpreadsheet, ListChecks, Search, Unlink, type LucideIcon } from "lucide-react";
 import { AnalysisExitGuard } from "@/components/AnalysisExitGuard";
 import { BackToModules, ModuleStorage } from "@/components/ModuleNavigation";
@@ -20,7 +22,7 @@ import { GRL019_LAYOUT } from "@/lib/grl019/layout";
 import type { Grl019Report, ReportColumn } from "@/lib/grl019/report";
 import { buildCandidatos, candidateSearch, listTradings } from "@/lib/grl019/reconcile";
 import type { Grl019Contrato } from "@/lib/grl019/parse";
-import { formatCents, parseAmountCents, parsePtaxMicros, PTAX_SCALE } from "@/lib/grl019/money";
+import { formatCents, normalizeAmountText, normalizePtaxText, parseAmountCents, parsePtaxMicros, PTAX_SCALE } from "@/lib/grl019/money";
 import { availableBalanceCents, distribute, makeAccounts, selectionContext, selectionIssue, tradingIssue, type Reconciliation } from "@/lib/grl019/session";
 import {
   allocationColumnIds, cellText, mergePreferences, normalizeSearch, originalSearchText, preferenceKey, readPreferences, sortCandidates, systemColumns,
@@ -62,16 +64,35 @@ export default function Grl019() {
   const [showSelected, setShowSelected] = useState(false);
   const referenceInput = useRef<HTMLInputElement>(null);
   const confirming = useRef(false);
-  const nextPayment = useRef(0);
+  const pendingPayment = useRef<{ signature: string; id: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [cloud, setCloud] = useState<"loading" | "ready" | "error">("loading");
+  const [importedAt, setImportedAt] = useState<string | null>(null);
   const [saved, setSaved] = useState(readPreferences);
   const [sort, setSort] = useState<ColumnSort | null>(null);
 
-  useEffect(() => {
-    let active = true;
-    loadHistory().then((rows) => { if (active) setHistory(rows); })
-      .catch(() => toast({ title: "Histórico indisponível", description: "Não foi possível carregar as conciliações salvas.", variant: "destructive" }));
-    return () => { active = false; };
-  }, []);
+  async function loadFromCloud() {
+    setCloud("loading");
+    try {
+      const [rows, latest, shared] = await Promise.all([loadHistory(), loadLatestImport(), loadSharedPreferences()]);
+      setHistory(rows);
+      if (latest) {
+        setReport((current) => current ?? latest.report);
+        setImportedAt(latest.importedAt);
+      }
+      if (shared) setSaved(shared);
+      else {
+        // Primeira sincronização: leva as preferências locais existentes para a configuração da equipe.
+        const local = readPreferences();
+        if (local.length) saveSharedPreferences(local).catch(() => undefined);
+      }
+      setCloud("ready");
+    } catch {
+      setCloud("error");
+    }
+  }
+
+  useEffect(() => { void loadFromCloud(); }, []);
 
   const originalColumns = report?.columns ?? initialColumns;
   const columns = useMemo(() => [...originalColumns, ...systemColumns], [originalColumns]);
@@ -156,7 +177,13 @@ export default function Grl019() {
     setPage(0);
   }
 
-  function handleImport(next: Grl019Report) {
+  async function handleImport(next: Grl019Report) {
+    if (cloud !== "ready") throw new Error("O histórico ainda não foi carregado. Aguarde ou tente novamente.");
+    try {
+      setImportedAt(await saveImport(next, makeAccounts(next.contratos, history, next.columns)));
+    } catch (error) {
+      throw new Error(`Não foi possível salvar a importação. ${cloudErrorMessage(error)}`);
+    }
     setReport(next);
     setTrading(null);
     setAdvanced(emptyFilters);
@@ -183,19 +210,27 @@ export default function Grl019() {
     });
   }
 
-  function confirmReconciliation() {
-    if (!distribution.canConfirm || confirming.current) return;
+  async function confirmReconciliation() {
+    if (!distribution.canConfirm || confirming.current || cloud !== "ready" || referenciaCents === null) return;
     confirming.current = true;
-    const payment: Reconciliation = {
-      id: crypto.randomUUID?.() ?? `${performance.timeOrigin}-${++nextPayment.current}`, confirmedAt: new Date().toISOString(),
-      receivedCents: referenciaCents, allocations: distribution.allocations,
-    };
+    setSaving(true);
+    // Nova tentativa do mesmo pagamento reutiliza a id: o servidor não grava duas vezes.
+    const signature = JSON.stringify([referenciaCents, distribution.allocations]);
+    if (pendingPayment.current?.signature !== signature) pendingPayment.current = { signature, id: crypto.randomUUID() };
+    const draft = { id: pendingPayment.current.id, receivedCents: referenciaCents, allocations: distribution.allocations };
+    let confirmedAt: string;
+    try {
+      confirmedAt = await confirmOnServer(draft);
+    } catch (error) {
+      toast({ title: "Conciliação não confirmada", description: cloudErrorMessage(error), variant: "destructive" });
+      return;
+    } finally {
+      confirming.current = false;
+      setSaving(false);
+    }
+    pendingPayment.current = null;
+    const payment: Reconciliation = { ...draft, confirmedAt, reversedAt: null };
     setHistory((current) => [...current, payment]);
-    saveReconciliation(payment).catch(() => toast({
-      title: "Conciliação não salva na nuvem",
-      description: "Ela vale nesta tela, mas não ficou no histórico. Verifique a conexão e confirme novamente depois.",
-      variant: "destructive",
-    }));
     clearSelection();
     setReference("");
     setPtaxText("");
@@ -213,14 +248,16 @@ export default function Grl019() {
     }
     try {
       localStorage.setItem(preferenceKey, JSON.stringify(updated));
-    } catch {
-      toast({ title: "Preferências aplicadas nesta sessão", description: "O navegador não permitiu salvar as configurações." });
-    }
+    } catch { /* a cópia da equipe no servidor é a principal */ }
+    saveSharedPreferences(updated).catch(() => toast({
+      title: "Preferências não sincronizadas",
+      description: "Foram aplicadas neste navegador, mas não ficaram salvas para a equipe. Tente novamente.",
+    }));
   }
 
   return (
     <div className="min-h-screen bg-background">
-      <AnalysisExitGuard active={!!(report || importOpen || reference || ptaxText || search || history.length)} />
+      <AnalysisExitGuard active={!!(importOpen || reference || ptaxText || selected.size || saving)} />
       <header className="border-b bg-card">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-start justify-between gap-4 px-4 py-5 sm:px-6">
           <div>
@@ -243,18 +280,33 @@ export default function Grl019() {
               <h2 className="truncate text-sm font-semibold" title={report?.arquivo}>{report?.arquivo ?? "Relatório original"}</h2>
               <p className="text-xs text-muted-foreground">
                 {report ? `${report.totalArquivo.toLocaleString("pt-BR")} contratos no arquivo · ${report.contratos.length.toLocaleString("pt-BR")} recebimentos · ${report.expedicoes.toLocaleString("pt-BR")} expedições`
-                  : "Selecione o GRL019 do Maxicon para iniciar."}
+                  : cloud === "loading" ? "Carregando dados salvos…" : "Selecione o GRL019 do Maxicon para iniciar."}
               </p>
+              {importedAt && <p className="text-xs text-muted-foreground">
+                Última importação: {new Date(importedAt).toLocaleString("pt-BR")}
+              </p>}
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <SessionHistory history={history} onUndo={(id) => {
-              setHistory((current) => current.filter((payment) => payment.id !== id));
-              toast({ title: "Conciliação desfeita", description: "Os saldos da sessão foram atualizados." });
+            <SessionHistory history={history} disabled={cloud !== "ready"} onUndo={async (id) => {
+              try {
+                const reversedAt = await reverseOnServer(id);
+                setHistory((current) => current.map((payment) => payment.id === id ? { ...payment, reversedAt } : payment));
+                toast({ title: "Conciliação estornada", description: "O registro foi preservado e os saldos foram restituídos." });
+              } catch (error) {
+                toast({ title: "Estorno não realizado", description: cloudErrorMessage(error), variant: "destructive" });
+              }
             }} />
-            <ImportDialog open={importOpen} onOpenChange={setImportOpen} onImported={handleImport} />
+            <ImportDialog open={importOpen} onOpenChange={setImportOpen} onImported={handleImport} disabled={cloud !== "ready"} />
           </div>
         </Card>
+
+        {cloud === "error" && (
+          <Card role="alert" className="flex flex-wrap items-center justify-between gap-3 border-destructive/40 bg-destructive-soft p-4 text-sm">
+            <span>Não foi possível carregar os dados salvos. Confirmações, estornos e importações ficam bloqueados até a conexão voltar.</span>
+            <Button size="sm" variant="outline" onClick={() => void loadFromCloud()}>Tentar novamente</Button>
+          </Card>
+        )}
 
         <div className="grid grid-cols-2 gap-2 lg:grid-cols-4 lg:gap-4">
           <Kpi icon={ListChecks} label="Contratos candidatos" value={report ? metrics.available : null} tone="bg-primary-soft text-primary" />
@@ -271,8 +323,9 @@ export default function Grl019() {
           </div>
           <div className="min-w-0 space-y-1">
             <Label htmlFor="grl019-reference">Valor recebido (R$)</Label>
-            <Input id="grl019-reference" ref={referenceInput} inputMode="decimal" placeholder="0,00" value={reference} disabled={!report}
+            <Input id="grl019-reference" ref={referenceInput} inputMode="decimal" placeholder="R$ 0,00" value={reference} disabled={!report}
               aria-invalid={invalidReceived} aria-describedby={invalidReceived ? "grl019-reference-error" : undefined}
+              onBlur={() => setReference(normalizeAmountText)}
               onChange={(event) => { setReference(event.target.value); setPage(0); }} />
             {invalidReceived && <p id="grl019-reference-error" className="text-xs text-destructive">Informe um valor positivo com até duas casas decimais.</p>}
           </div>
@@ -280,6 +333,7 @@ export default function Grl019() {
             <Label htmlFor="grl019-ptax">PTAX negociada (USD)</Label>
             <Input id="grl019-ptax" inputMode="decimal" placeholder="0,0000" value={ptaxText} disabled={!report}
               aria-invalid={invalidPtax} aria-describedby={invalidPtax ? "grl019-ptax-error" : undefined}
+              onBlur={() => setPtaxText(normalizePtaxText)}
               onChange={(event) => { setPtaxText(event.target.value); setPage(0); }} />
             {invalidPtax && <p id="grl019-ptax-error" className="text-xs text-destructive">Informe uma taxa positiva, até 6 casas.</p>}
           </div>
@@ -302,7 +356,7 @@ export default function Grl019() {
               <h2 className="font-semibold">Contratos de recebimento</h2>
               <p className="text-xs text-muted-foreground">{onlySelected
                 ? "Exibindo contratos selecionados em todos os filtros e páginas."
-                : "O saldo considera as conciliações desta sessão."}</p>
+                : "O saldo considera todas as conciliações salvas, exceto as estornadas."}</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {sort && <Button size="sm" variant="ghost" onClick={() => { setSort(null); setPage(0); }}>Ordenação automática</Button>}
@@ -323,7 +377,7 @@ export default function Grl019() {
       </main>
       {selected.size > 0 && <ReconciliationBar count={selected.size} received={referenciaCents}
         payer={context?.payer ?? null} assigned={distribution.assignedCents} difference={distribution.differenceCents} issue={distribution.issue}
-        canConfirm={distribution.canConfirm} onlySelected={onlySelected}
+        canConfirm={distribution.canConfirm && cloud === "ready"} busy={saving} onlySelected={onlySelected}
         onToggleSelected={() => { setShowSelected(!onlySelected); setPage(0); }}
         onClear={clearSelection} onConfirm={confirmReconciliation} />}
     </div>

@@ -6,7 +6,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
-import { exactUsd, formatBalance, formatPtax } from "@/lib/grl019/money";
+import { exactUsd, formatBalance, formatPtax, normalizeAmountText, normalizePtaxText } from "@/lib/grl019/money";
 import type { Grl019Contrato } from "@/lib/grl019/parse";
 import { cellText, isMonetary, isOriginal, type ColumnSort, type SessionCandidate, type ViewColumn } from "@/lib/grl019/table-view";
 
@@ -55,9 +55,21 @@ export function ContractsTable({
   const start = safePage * PAGE_SIZE;
   const pageRows = orderedRows.slice(start, start + PAGE_SIZE);
 
+  // Largura proporcional ao conteúdo, medida numa amostra estável das linhas filtradas.
+  const sample = rows.slice(0, 200);
+  const contentWidths = columns.map(({ column }) => {
+    let longest = 0;
+    for (const row of sample) longest = Math.max(longest, cellText(row, column).length);
+    const words = column.label.split(/\s+/);
+    const label = Math.max(...words.map((word) => word.length * 8.6), Math.min(column.label.length, 20) * 6.6);
+    const editable = column.id === "system:allocation" || column.id === "system:ptax";
+    const max = column.id === "system:status" ? 184 : 280;
+    return Math.round(Math.min(max, Math.max(editable ? 136 : 84, label + 48, longest * 7.2 + 28)));
+  });
+
   let offset = SELECTION_WIDTH;
-  const tableColumns = columns.map(({ column, pinned }) => {
-    const width = pinned && viewportWidth < 500 ? 128 : column.label.length > 18 ? 216 : 152;
+  const tableColumns = columns.map(({ column, pinned }, index) => {
+    const width = pinned && viewportWidth < 500 ? Math.min(128, contentWidths[index]) : contentWidths[index];
     const pinLimit = viewportWidth - SCROLLABLE_COLUMN_WIDTH;
     const left = pinned && offset + width <= pinLimit ? offset : undefined;
     offset += width;
@@ -71,7 +83,7 @@ export function ContractsTable({
         A largura disponível limita quantas colunas podem ficar fixas ao mesmo tempo.
       </p>}
       <div ref={viewport} role="region" aria-label="Tabela de contratos" tabIndex={0}
-        className="max-h-[60vh] overflow-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+        className="overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
         <table className="table-fixed border-separate border-spacing-0 text-sm" style={{ width: Math.max(offset, viewportWidth) }}>
           <caption className="sr-only">Candidatos à conciliação do GRL019</caption>
           <colgroup>
@@ -85,7 +97,7 @@ export function ContractsTable({
               <TableHead scope="col" className="sticky left-0 top-0 z-30 h-auto border-b border-r bg-muted px-0">
                 <span className="sr-only">Selecionar contratos</span>
               </TableHead>
-              {tableColumns.map(({ column, left, monetary }) => {
+              {tableColumns.map(({ column, left }) => {
                 const direction = sort?.id === column.id ? sort.direction : null;
                 const Icon = direction === "asc" ? ArrowUp : direction === "desc" ? ArrowDown : ArrowDownUp;
                 return (
@@ -94,7 +106,7 @@ export function ContractsTable({
                     className={cn("sticky top-0 z-10 h-auto border-b bg-muted px-2 py-2", left !== undefined && "z-20 border-r")}
                     style={{ left }}>
                     <button type="button" disabled={!imported} onClick={() => onSort(column.id)}
-                      className={cn("flex w-full items-center gap-2 rounded px-2 py-1 text-left text-xs font-semibold text-foreground enabled:hover:bg-accent focus-visible:outline focus-visible:outline-ring", monetary && "justify-end text-right")}>
+                      className={cn("flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-xs font-semibold text-foreground enabled:hover:bg-accent focus-visible:outline focus-visible:outline-ring")}>
                       <span className="min-w-0 break-words">
                         {column.label}
                         {!isOriginal(column) && <span className="block text-[10px] font-normal text-muted-foreground">Sistema</span>}
@@ -130,24 +142,32 @@ export function ContractsTable({
                     const editPtax = column.id === "system:ptax" && row.contrato.moeda === "USD" && !row.account.issue;
                     return (
                       <TableCell key={column.id} title={tooltip}
-                        className={cn("border-b px-3 py-2.5", monetary && "text-right tabular-nums",
+                        className={cn("border-b px-3 py-2.5 text-left", monetary && "tabular-nums",
                           left !== undefined && "sticky z-[1] border-r bg-card",
                           left !== undefined && highlight,
                           column.id === "system:difference" && row.exato && "font-semibold text-success")}
                         style={{ left }}>
                         {editPtax ? (
                           <Input aria-label={`PTAX do contrato ${description}`} inputMode="decimal"
-                            className="h-8 min-w-0 bg-card px-2 text-right text-sm tabular-nums"
+                            className="h-8 min-w-0 bg-card px-2 text-left text-sm tabular-nums"
                             placeholder={row.ptaxMicros === null ? "PTAX comum" : formatPtax(row.ptaxMicros)}
                             value={ptaxOverrides.get(row.contrato) ?? ""}
                             aria-invalid={row.ptaxMicros === null && (selected || !!ptaxOverrides.get(row.contrato))}
-                            onFocus={keepOrder} onBlur={() => setEditingOrder(null)}
+                            onFocus={keepOrder} onBlur={(event) => {
+                              setEditingOrder(null);
+                              const next = normalizePtaxText(event.target.value);
+                              if (next !== event.target.value) onPtax(row.contrato, next);
+                            }}
                             onChange={(event) => onPtax(row.contrato, event.target.value)} />
                         ) : column.id === "system:allocation" && row.draft ? (
                           <Input aria-label={`Valor a conciliar do contrato ${description}`} inputMode="decimal"
-                            className="h-8 min-w-0 bg-card px-2 text-right text-sm tabular-nums"
+                            className="h-8 min-w-0 bg-card px-2 text-left text-sm tabular-nums"
                             value={row.draft.text} placeholder="0,00" aria-invalid={!!row.draft.issue}
-                            onFocus={keepOrder} onBlur={() => setEditingOrder(null)}
+                            onFocus={keepOrder} onBlur={(event) => {
+                              setEditingOrder(null);
+                              const next = normalizeAmountText(event.target.value);
+                              if (next !== event.target.value) onAmount(row.contrato, next);
+                            }}
                             onChange={(event) => onAmount(row.contrato, event.target.value)} />
                         ) : column.id === "system:status" ? (
                           <Badge variant={issue ? "outline" : "secondary"}

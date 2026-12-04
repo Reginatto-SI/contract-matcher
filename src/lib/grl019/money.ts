@@ -14,16 +14,43 @@ function parseFixed(text: string, decimals: number, grouping = false): number | 
   return Number.isSafeInteger(units) ? units : null;
 }
 
-export const parseAmountCents = (text: string) => parseFixed(text, 2, true);
+/** Aceita digitação e colagem no padrão brasileiro: "R$ 125.000,00", "125000,5", "125.000". */
+export function parseAmountCents(text: string) {
+  let input = text.replace(/R\$/gi, "").replace(/[\s\u00a0]/g, "");
+  if (input.includes(",")) {
+    if (!/^\d{1,3}(\.\d{3})*,\d{1,2}$|^\d+,\d{1,2}$/.test(input)) return null;
+    input = input.replace(/\./g, "");
+  } else if (/^\d{1,3}(\.\d{3})+$/.test(input)) input = input.replace(/\./g, "");
+  return parseFixed(input, 2);
+}
 export const parsePtaxMicros = (text: string) => {
-  const rate = parseFixed(text, 6);
+  const rate = parseFixed(text.replace(/[\s\u00a0]/g, ""), 6);
   return rate !== null && rate > 0 ? rate : null;
 };
 
+/** Texto editável no padrão brasileiro: 125.000,00. */
 export function amountInput(cents: number) {
   const digits = String(cents).padStart(3, "0");
-  return `${digits.slice(0, -2)},${digits.slice(-2)}`;
+  const integer = digits.slice(0, -2).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  return `${integer},${digits.slice(-2)}`;
 }
+
+/** PTAX editável: vírgula decimal, 4 casas por padrão e até 6 sem arredondar. */
+export function ptaxInput(micros: number) {
+  const digits = String(micros).padStart(7, "0");
+  const fraction = digits.slice(-6).replace(/0+$/, "").padEnd(4, "0");
+  return `${digits.slice(0, -6)},${fraction}`;
+}
+
+/** Reformata ao sair do campo; texto inválido é mantido para o operador corrigir. */
+export const normalizeAmountText = (text: string) => {
+  const cents = parseAmountCents(text);
+  return cents === null ? text : amountInput(cents);
+};
+export const normalizePtaxText = (text: string) => {
+  const micros = parsePtaxMicros(text);
+  return micros === null ? text : ptaxInput(micros);
+};
 
 function roundedDivision(numerator: bigint, denominator: bigint) {
   const result = Number((numerator + denominator / 2n) / denominator);
@@ -48,7 +75,7 @@ const currencyFormats = {
   USD: new Intl.NumberFormat("pt-BR", { style: "currency", currency: "USD" }),
 };
 
-const ptaxFormat = new Intl.NumberFormat("pt-BR", { useGrouping: false, minimumFractionDigits: 2, maximumFractionDigits: 6 });
+const ptaxFormat = new Intl.NumberFormat("pt-BR", { useGrouping: false, minimumFractionDigits: 4, maximumFractionDigits: 6 });
 
 export const formatPtax = (micros: number | null) => micros === null ? "—" : ptaxFormat.format(micros / PTAX_SCALE);
 

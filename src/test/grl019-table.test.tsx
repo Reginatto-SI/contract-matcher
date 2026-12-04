@@ -1,11 +1,34 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import * as XLSX from "xlsx";
 import Grl019 from "@/pages/Grl019";
 import { GRL019_LAYOUT } from "@/lib/grl019/layout";
 import { readGrl019Report } from "@/lib/grl019/report";
 import { preferenceKey } from "@/lib/grl019/table-view";
+
+// Servidor simulado em memória: o teste de frontend nunca chama o backend real.
+const cloud = vi.hoisted(() => ({ history: [] as { id: string; reversedAt?: string | null }[], clock: 0, failNext: false }));
+vi.mock("@/lib/grl019/history-store", () => ({
+  cloudErrorMessage: () => "Falha simulada.",
+  loadHistory: async () => cloud.history.map((item) => ({ ...item })),
+  loadLatestImport: async () => null,
+  loadSharedPreferences: async () => null,
+  saveSharedPreferences: async () => undefined,
+  saveImport: async () => new Date(Date.UTC(2026, 0, 1)).toISOString(),
+  sessionIsValid: async () => true,
+  confirmOnServer: async (payment: { id: string }) => {
+    if (cloud.failNext) { cloud.failNext = false; throw new Error("offline"); }
+    const at = new Date(Date.UTC(2026, 0, 1, 0, 0, ++cloud.clock)).toISOString();
+    if (!cloud.history.some(({ id }) => id === payment.id)) cloud.history.push({ ...payment, confirmedAt: at } as never);
+    return at;
+  },
+  reverseOnServer: async (id: string) => {
+    const item = cloud.history.find((payment) => payment.id === id)!;
+    item.reversedAt = new Date(Date.UTC(2026, 0, 2)).toISOString();
+    return item.reversedAt;
+  },
+}));
 
 const extraFields = ["DATA EMISSÃO", "DESC.ITEM", "CAMPO COMPLEMENTAR", "OBSERVAÇÃO ADICIONAL"];
 const headers = [...GRL019_LAYOUT.requiredColumns, ...extraFields, ...Array.from({ length: 42 }, (_, index) => `CAMPO ${index + 17}`)];
@@ -34,13 +57,15 @@ function submitImport(dialog: HTMLElement, file: File, drop = false) {
   fireEvent.click(within(dialog).getByRole("button", { name: /^Importar$/ }));
 }
 
-function renderModule() {
-  return render(<RouterProvider router={createMemoryRouter([{ path: "/grl019", element: <Grl019 /> }], {
+async function renderModule() {
+  const view = render(<RouterProvider router={createMemoryRouter([{ path: "/grl019", element: <Grl019 /> }], {
     initialEntries: ["/grl019"],
   })} />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Importar GRL019" })).toBeEnabled());
+  return view;
 }
 
-afterEach(() => localStorage.clear());
+afterEach(() => { localStorage.clear(); cloud.history = []; cloud.failNext = false; });
 
 it("preserva 58 cabeçalhos e os valores originais em XLS e XLSX", async () => {
   const original = [...headers.slice(0, -1), "CAMPO COMPLEMENTAR"];
@@ -66,7 +91,7 @@ it("preserva 58 cabeçalhos e os valores originais em XLS e XLSX", async () => {
 });
 
 it("filtra campos ocultos, ordena antes da paginação e preserva a análise se a reimportação falhar", async () => {
-  renderModule();
+  await renderModule();
   expect(screen.getByText("Nenhum relatório importado")).toBeVisible();
   const dialog = openImport();
   const rows = Array.from({ length: 27 }, (_, index) =>
@@ -129,7 +154,7 @@ it("filtra campos ocultos, ordena antes da paginação e preserva a análise se 
 
 it("salva visibilidade, ordem e fixação sem armazenar dados do relatório e recupera preferências", async () => {
   const file = spreadsheet("origem.xlsx", headers, [contract("101", 123456.987, "conteudo-privado")]);
-  const view = renderModule();
+  const view = await renderModule();
   submitImport(openImport(), file);
   await screen.findByRole("heading", { name: "origem.xlsx" });
   fireEvent.click(screen.getByRole("button", { name: "Colunas" }));
@@ -148,7 +173,7 @@ it("salva visibilidade, ordem e fixação sem armazenar dados do relatório e re
     .toBeLessThan(stored.findIndex(({ id }) => id.includes("DESC.ITEM")));
   view.unmount();
 
-  renderModule();
+  await renderModule();
   submitImport(openImport(), spreadsheet("outro.xls", [...headers.slice(0, 16), "COLUNA NOVA"], [contract("102", 1, "novo-valor")]));
   await screen.findByRole("heading", { name: "outro.xls" });
   const table = screen.getByRole("table");
@@ -158,7 +183,7 @@ it("salva visibilidade, ordem e fixação sem armazenar dados do relatório e re
 }, 15_000);
 
 it("registra distribuição mista, preserva PTAX histórica e desfaz com confirmação", async () => {
-  renderModule();
+  await renderModule();
   const brl = [...contract(21985, 100), "004"];
   const usd = [...contract("00027", 50, "", "US$"), "004"];
   const codedHeaders = [...headers.slice(0, 16), "COD.EMPRESA"];
@@ -195,15 +220,17 @@ it("registra distribuição mista, preserva PTAX histórica e desfaz com confirm
   const button = confirm();
   fireEvent.click(button);
   fireEvent.click(button);
-  expect(reference).toHaveValue("");
+  expect(screen.getByRole("button", { name: "Salvando…" })).toBeDisabled();
+  await waitFor(() => expect(reference).toHaveValue(""));
+  expect(cloud.history).toHaveLength(1);
   expect(row("21985").getByText("Parcial no módulo")).toBeVisible();
   expect(row("00027").getByText("Parcial no módulo")).toBeVisible();
-  expect(screen.getByRole("button", { name: "Histórico da sessão (1)" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Histórico (1)" })).toBeVisible();
 
   const renamed = [brl, usd].map((source) => source.map((value, index) => index === 5 ? "Cooperativa Renomeada" : value));
   submitImport(openImport(), spreadsheet("reimportado.xlsx", codedHeaders, renamed));
   await screen.findByRole("heading", { name: "reimportado.xlsx" });
-  expect(screen.getByRole("button", { name: "Histórico da sessão (1)" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Histórico (1)" })).toBeVisible();
 
   fireEvent.change(reference, { target: { value: "40,00" } });
   expect(within(table).getAllByRole("row")[1]).toHaveTextContent("21985");
@@ -221,23 +248,25 @@ it("registra distribuição mista, preserva PTAX histórica e desfaz com confirm
   expect(screen.getByText("Valor exato", { selector: "dt" }).nextElementSibling).toHaveTextContent("1");
   expect(confirm()).toBeEnabled();
   fireEvent.click(confirm());
-  expect(row("00027").getByText("Integral no módulo")).toBeVisible();
+  expect(await row("00027").findByText("Integral no módulo")).toBeVisible();
   expect(screen.getByText("Contratos candidatos", { selector: "dt" }).nextElementSibling).toHaveTextContent("1");
   expect(within(table).getAllByRole("row")).toHaveLength(3);
 
-  fireEvent.click(screen.getByRole("button", { name: "Histórico da sessão (2)" }));
-  const history = screen.getByRole("dialog", { name: "Histórico da sessão" });
-  expect(within(history).getByText(/PTAX 5,00/)).toBeVisible();
-  expect(within(history).getByText(/PTAX 4,50/)).toBeVisible();
-  const undoLatest = within(history).getAllByRole("button", { name: "Desfazer" })[0];
+  fireEvent.click(screen.getByRole("button", { name: "Histórico (2)" }));
+  const history = screen.getByRole("dialog", { name: "Histórico de conciliações" });
+  expect(within(history).getByText(/PTAX 5,0000/)).toBeVisible();
+  expect(within(history).getByText(/PTAX 4,5000/)).toBeVisible();
+  const undoLatest = within(history).getAllByRole("button", { name: "Estornar" })[0];
   fireEvent.click(undoLatest);
-  let undo = screen.getByRole("alertdialog", { name: "Desfazer conciliação?" });
+  let undo = screen.getByRole("alertdialog", { name: "Estornar conciliação?" });
   fireEvent.click(within(undo).getByRole("button", { name: "Cancelar" }));
-  expect(within(history).getByText(/PTAX 4,50/)).toBeVisible();
+  expect(within(history).getByText(/PTAX 4,5000/)).toBeVisible();
   fireEvent.click(undoLatest);
-  undo = screen.getByRole("alertdialog", { name: "Desfazer conciliação?" });
-  fireEvent.click(within(undo).getByRole("button", { name: "Desfazer conciliação" }));
-  expect(within(history).queryByText(/PTAX 4,50/)).not.toBeInTheDocument();
+  undo = screen.getByRole("alertdialog", { name: "Estornar conciliação?" });
+  fireEvent.click(within(undo).getByRole("button", { name: "Estornar conciliação" }));
+  expect(await within(history).findByText(/^Estornada em/)).toBeVisible();
+  expect(within(history).getByText(/PTAX 4,5000/)).toBeVisible();
+  expect(within(history).getAllByRole("button", { name: "Estornar" })).toHaveLength(1);
   fireEvent.keyDown(history, { key: "Escape" });
   expect(row("00027").getByText("Parcial no módulo")).toBeVisible();
   expect(row("00027").getByText(/^US\$\s37,00$/)).toBeVisible();
@@ -256,7 +285,7 @@ it("mantém zeros à esquerda do formato original do Excel sem alterar o valor d
 });
 
 it("mantém o contexto da primeira trading durante a pesquisa e libera ao limpar ou confirmar", async () => {
-  renderModule();
+  await renderModule();
   const first = contract("101", 30);
   const second = contract("102", 20);
   const missing = contract("103", 10);
@@ -287,11 +316,11 @@ it("mantém o contexto da primeira trading durante a pesquisa e libera ao limpar
   fireEvent.click(checkbox("102"));
   expect(checkbox("101")).toBeDisabled();
   fireEvent.click(screen.getByRole("button", { name: "Confirmar conciliação" }));
-  expect(checkbox("101")).toBeEnabled();
+  await waitFor(() => expect(checkbox("101")).toBeEnabled());
 }, 15_000);
 
 it("restringe a seleção à primeira cooperativa dentro da mesma trading e libera nas próximas operações", async () => {
-  renderModule();
+  await renderModule();
   const first = [...contract(101, 30), "004"];
   const alias = [...contract(102, 10), 4];
   alias[5] = "Cooperativa Renomeada";
@@ -319,6 +348,27 @@ it("restringe a seleção à primeira cooperativa dentro da mesma trading e libe
   fireEvent.click(checkbox(102));
   expect(checkbox(103)).toBeDisabled();
   fireEvent.click(screen.getByRole("button", { name: "Confirmar conciliação" }));
-  expect(screen.getByRole("button", { name: "Histórico da sessão (1)" })).toBeVisible();
+  expect(await screen.findByRole("button", { name: "Histórico (1)" })).toBeVisible();
   expect(checkbox(103)).toBeEnabled();
+}, 15_000);
+
+it("preserva valor e seleção quando a gravação da conciliação falha", async () => {
+  await renderModule();
+  submitImport(openImport(), spreadsheet("falha.xlsx", headers, [contract("201", 50)]));
+  await screen.findByRole("heading", { name: "falha.xlsx" });
+  const reference = screen.getByLabelText("Valor recebido (R$)");
+  fireEvent.change(reference, { target: { value: "50" } });
+  fireEvent.blur(reference);
+  expect(reference).toHaveValue("50,00");
+  const box = screen.getByRole("checkbox", { name: /^Selecionar contrato 201 / });
+  fireEvent.click(box);
+  cloud.failNext = true;
+  fireEvent.click(screen.getByRole("button", { name: "Confirmar conciliação" }));
+  expect(await screen.findByRole("button", { name: "Confirmar conciliação" })).toBeEnabled();
+  expect(reference).toHaveValue("50,00");
+  expect(box).toBeChecked();
+  expect(cloud.history).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "Confirmar conciliação" }));
+  await waitFor(() => expect(reference).toHaveValue(""));
+  expect(cloud.history).toHaveLength(1);
 }, 15_000);

@@ -30,6 +30,8 @@ export interface Reconciliation {
   confirmedAt: string;
   receivedCents: number;
   allocations: Allocation[];
+  /** Estorno permanente: o registro é preservado, mas deixa de abater saldo. */
+  reversedAt?: string | null;
 }
 
 export interface ContractAccount {
@@ -115,6 +117,7 @@ export function makeAccounts(contracts: Grl019Contrato[], history: Reconciliatio
 
   const ledger = new Map<string, LedgerEntry>();
   for (const payment of history) {
+    if (payment.reversedAt) continue;
     for (const item of payment.allocations) {
       const snapshot = item.contract;
       const previous = ledger.get(snapshot.key);

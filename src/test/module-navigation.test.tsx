@@ -5,6 +5,19 @@ import * as XLSX from "xlsx";
 import App from "@/App";
 import { GRL019_LAYOUT } from "@/lib/grl019/layout";
 
+// O acesso por senha e o servidor ficam simulados: o teste não chama o backend real.
+vi.mock("@/components/grl019/TeamGate", () => ({ TeamGate: ({ children }: { children: unknown }) => children }));
+vi.mock("@/lib/grl019/history-store", () => ({
+  cloudErrorMessage: () => "Falha simulada.",
+  loadHistory: async () => [],
+  loadLatestImport: async () => null,
+  loadSharedPreferences: async () => null,
+  saveSharedPreferences: async () => undefined,
+  saveImport: async () => new Date(Date.UTC(2026, 0, 1)).toISOString(),
+  confirmOnServer: async () => new Date(Date.UTC(2026, 0, 1)).toISOString(),
+  reverseOnServer: async () => new Date(Date.UTC(2026, 0, 2)).toISOString(),
+}));
+
 afterEach(() => vi.unstubAllGlobals());
 
 function spreadsheet(name: string, rows: unknown[][]) {
@@ -66,6 +79,7 @@ it("abre os módulos pela Central e protege os dados temporários ao sair", asyn
   const bank = screen.getByRole("link", { name: /Acessar módulo.*GRL019/ });
   expect(bank).toHaveAttribute("href", "/grl019");
   fireEvent.click(bank);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Importar GRL019" })).toBeEnabled());
   const report = spreadsheet("recebimentos.xlsx", [
     [], [], [], [], [], [],
     GRL019_LAYOUT.requiredColumns,

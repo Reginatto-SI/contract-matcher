@@ -22,7 +22,8 @@ O novo módulo substituirá a edição manual da planilha por conferência assis
 - Valor financeiro de referência homologado: coluna AJ (VALOR NEGOCIAÇÃO), na moeda da coluna V. AU permanece informativa. Não calcular fretes, descontos, tributos, taxas administrativas ou outras deduções na V1.
 - Contratos em USD: PTAX negociada no fechamento/data do pagamento, informada livremente pelo usuário. A PTAX de R$ 4,00 usada internamente no Maxicon não é a taxa de liquidação e não deve ser aplicada na conciliação.
 - Persistência homologada no Lovable Cloud exclusivamente para o módulo GRL019, com histórico de conciliações e parcelas. GRL053 permanece em memória.
-- Decisão de 04/12/2026: a V1 não terá login, cadastro de usuários, senhas, perfis nem autenticação individual no aplicativo. A Fase 3 contempla somente a persistência e as proteções técnicas necessárias, sem alterar o fluxo operacional. Autenticação individual poderá ser avaliada em versão futura.
+- Decisão revisada em 04/12/2026: o GRL019 é protegido por uma **senha única da equipe**, validada no servidor, sem e-mail, cadastro, perfis ou autenticação individual. GRL053 e Central continuam com acesso direto. Decisão anterior (sem nenhuma senha) substituída porque deixaria CPF/CNPJ e valores públicos.
+- Registro histórico da decisão anterior: a V1 não terá login, cadastro de usuários, senhas, perfis nem autenticação individual no aplicativo. A Fase 3 contempla somente a persistência e as proteções técnicas necessárias, sem alterar o fluxo operacional. Autenticação individual poderá ser avaliada em versão futura.
 - Implantação simples: iniciar o histórico a partir do uso do módulo, sem exigir saldo inicial, recebimentos retroativos, baixa simulada ou saneamento prévio dos contratos. Ajustes pontuais/encerramento de contratos legados poderão ser especificados posteriormente, se houver necessidade operacional.
 - Exportar Excel consolidado, resumido, dos itens confirmados para o financeiro. A foto original é encaminhada separadamente pelo usuário.
 - Fora da V1: cadastro de extratos/contas bancárias, OCR, IA, integração bancária/WhatsApp/Maxicon, execução de pagamentos e módulo completo de contas a pagar/receber.
@@ -125,7 +126,7 @@ Uma tela desktop-first no padrão visual existente, com navegação independente
 - Na sessão, a chave preferencial é **COD.EMPRESA (O) + CONTRATO (A)**. Uma alteração no nome da cooperativa com o mesmo código preserva o saldo. Quando o código falta, usa-se o nome normalizado da cooperativa apenas se a associação for inequívoca. Uma reimportação com código pode recuperar um registro anterior identificado pelo nome; a sessão conserva os identificadores históricos já associados. Identificações incompletas ou duplicadas, moedas desconhecidas e conflitos de identidade, moeda, AJ, AS ou AT bloqueiam a conciliação até revisão na origem.
 - A reimportação mantém o histórico da sessão e limpa a seleção anterior.
 - A confirmação grava a referência, as parcelas, a moeda e a PTAX aplicada, e atualiza o saldo e a situação parcial ou integral. Desfazer uma conciliação inteira, após confirmação, restitui as parcelas na moeda contratual. Sugestões e saldos refletem os registros que permanecem na sessão. O saldo indica somente abatimentos registrados neste módulo e parte de AJ sem exigir saldo inicial.
-- O histórico é temporário e existe somente em memória. As preferências de coluna continuam sendo a única gravação no armazenamento local. Persistência entre sessões e exportação pertencem às fases posteriores.
+- (Fase 2, substituído pela Fase 3) O histórico era temporário e existia somente em memória. Persistência entre sessões e exportação pertencem às fases posteriores.
 
 ## 7. Exportação
 
@@ -178,3 +179,28 @@ Decisões encerradas em 04/12/2026: AJ como referência; não calcular fretes/de
 ## 11. Evolução da documentação
 
 PRD-06 concentra a especificação inicial. Após homologar as pendências, detalhar PRD-07 (importação), PRD-08 (motor), PRD-09 (tela) e PRD-10 (exportação), sem duplicar regras. Atualizar README distinguindo funcionalidades implementadas e planejadas. Nenhum dado pessoal, extrato ou planilha real deve ser incluído no repositório público nesta etapa.
+
+
+## 10. Fase 3 — implementação concluída (04/12/2026)
+
+Acesso
+- Senha única da equipe, somente no GRL019. Validação no servidor com comparação em tempo constante; a senha não fica no código, na documentação nem nos logs.
+- Limite de tentativas: 8 falhas por endereço e 40 no total a cada 15 minutos.
+- A conta interna compartilhada usa credencial aleatória própria do servidor, não derivada da senha. Trocar a senha da equipe invalida todas as sessões anteriores.
+- Todas as tabelas negam acesso público; leitura apenas pela sessão válida da equipe; sem TRUNCATE, DELETE ou gravação direta.
+
+Persistência
+- Último GRL019 importado com todas as colunas originais, recuperado automaticamente ao abrir o módulo, com data da última importação.
+- Cadastro de contratos atualizado a cada reimportação, sem duplicar (chave do contrato por cooperativa + número). Histórico, saldos e PTAX das parcelas preservados.
+- Conciliações gravadas por função do servidor que valida total recebido, saldo, PTAX/conversão, moeda e trading; atômica, idempotente (nova tentativa reaproveita o identificador) e com bloqueio dos contratos contra conciliações simultâneas acima do saldo.
+- A tela só mostra sucesso após a gravação; em falha mantém valor, PTAX e seleção. Confirmar, estornar e importar ficam bloqueados enquanto o histórico carrega ou está indisponível.
+- Estorno permanente: preserva o registro original com data do estorno, restitui saldo e impede estorno duplicado.
+- Preferências de colunas (visíveis, ordem, fixadas) compartilhadas pela equipe no Lovable Cloud; na primeira sincronização as preferências locais existentes são enviadas. "Restaurar padrão" mantido.
+
+Interface
+- Valores no padrão brasileiro (R$ 125.000,00) e PTAX com vírgula, 4 casas por padrão e até 6, sem arredondar a taxa usada.
+- Tabela sem rolagem vertical interna (rolagem horizontal e paginação mantidas), larguras proporcionais ao conteúdo e títulos/valores alinhados à esquerda. Cabeçalho fixo na rolagem da página não é viável junto com a rolagem horizontal e não foi aplicado.
+
+Pendências
+- Isolamento por cooperativa é lógico (chave do contrato inclui a cooperativa); não há perfis por cooperativa, por decisão de equipe única.
+- Fase 4 (exportação Excel) não iniciada.

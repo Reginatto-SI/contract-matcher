@@ -100,7 +100,10 @@ describe("distribuição temporária GRL019", () => {
 
 it("converte centavos, valores de origem e taxas sem aceitar dígitos inválidos", () => {
   expect(parseAmountCents("1.234,56")).toBe(123456);
-  expect(parseAmountCents("1.234")).toBeNull();
+  expect(parseAmountCents("1.234")).toBe(123400);
+  expect(parseAmountCents("R$ 125.000,00")).toBe(12500000);
+  expect(parseAmountCents("1.23,45")).toBeNull();
+  expect(parseAmountCents("1,234")).toBeNull();
   expect(parseAmountCents("0x20")).toBeNull();
   expect(parsePtaxMicros("5,1234567")).toBeNull();
   expect(parsePtaxMicros("5.123456")).toBe(5123456);
@@ -108,7 +111,7 @@ it("converte centavos, valores de origem e taxas sem aceitar dígitos inválidos
   expect(toCents(1.005)).toBe(101);
   expect(toCents("1.234,555")).toBe(123456);
   expect(toCents(true)).toBeNull();
-  expect(amountInput(9007199254740991)).toBe("90071992547409,91");
+  expect(amountInput(9007199254740991)).toBe("90.071.992.547.409,91");
   expect(formatCents(-1)).toMatch(/-R\$\s0,01/);
 });
 
@@ -200,4 +203,13 @@ it("exige a mesma cooperativa na distribuição, mesmo quando a trading é a mes
     distribute(new Map([[fallbackA, null], [second, null]]), uncoded, new Map(), 15000);
   expect(fallbackWith(fallbackB).issue).toMatch(/outra cooperativa/);
   expect(fallbackWith(fallbackAlias).canConfirm).toBe(true);
+});
+
+test("PTAX e valores editáveis no padrão brasileiro, sem arredondar a taxa", async () => {
+  const { ptaxInput, normalizeAmountText, normalizePtaxText } = await import("@/lib/grl019/money");
+  expect(ptaxInput(5432100)).toBe("5,4321");
+  expect(ptaxInput(5123456)).toBe("5,123456");
+  expect(normalizePtaxText("5.43215")).toBe("5,43215");
+  expect(normalizeAmountText("125000")).toBe("125.000,00");
+  expect(normalizeAmountText("abc")).toBe("abc");
 });

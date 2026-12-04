@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Lock } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { sessionIsValid } from "@/lib/grl019/history-store";
 import { BackToModules } from "@/components/ModuleNavigation";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -15,9 +16,20 @@ export function TeamGate({ children }: { children: ReactNode }) {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => setState(data.session ? "open" : "locked"));
-    const { data } = supabase.auth.onAuthStateChange((_e, session) => setState(session ? "open" : "locked"));
-    return () => data.subscription.unsubscribe();
+    let active = true;
+    // Sessões anteriores a uma troca de senha deixam de valer no servidor.
+    async function check(hasSession: boolean) {
+      if (!hasSession) { if (active) setState("locked"); return; }
+      const valid = await sessionIsValid();
+      if (!active) return;
+      if (!valid) await supabase.auth.signOut({ scope: "local" });
+      setState(valid ? "open" : "locked");
+    }
+    supabase.auth.getSession().then(({ data }) => check(!!data.session));
+    const { data } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "SIGNED_OUT" || !session) setState("locked");
+    });
+    return () => { active = false; data.subscription.unsubscribe(); };
   }, []);
 
   async function submit(e: FormEvent) {
@@ -27,14 +39,17 @@ export function TeamGate({ children }: { children: ReactNode }) {
     setError(null);
     const { data, error: fnError } = await supabase.functions.invoke("team-login", { body: { password } });
     if (fnError || !data?.ok) {
+      const status = (fnError as { context?: Response } | null)?.context?.status;
       setBusy(false);
-      setError(fnError && !(fnError as { context?: Response }).context?.status?.toString().startsWith("401")
-        ? "Senha incorreta ou serviço indisponível. Tente novamente." : "Senha incorreta.");
+      setError(status === 401 ? "Senha incorreta."
+        : status === 429 ? "Muitas tentativas. Aguarde 15 minutos e tente novamente."
+        : "Serviço indisponível. Tente novamente.");
       return;
     }
     await supabase.auth.setSession({ access_token: data.access_token, refresh_token: data.refresh_token });
     setBusy(false);
     setPassword("");
+    setState("open");
   }
 
   if (state === "open") return <>{children}</>;

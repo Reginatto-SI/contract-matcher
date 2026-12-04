@@ -28,9 +28,9 @@ As três rotas têm acesso direto. Em produção, configure o servidor para entr
 
 Ambos os módulos processam arquivos em memória no navegador. Ao sair com uma análise em andamento, a interface pede confirmação. Cancelar mantém a análise. Confirmar descarta os dados do módulo. A recarga ou o fechamento da aba usa a confirmação nativa do navegador.
 
-A persistência e o histórico em nuvem do GRL019 (Fase 3) e a exportação financeira (Fase 4) pertencem a fases posteriores do [PRD-06](docs/PRD/PRD-06%20%E2%80%94%20Concilia%C3%A7%C3%A3o%20Banc%C3%A1ria%20GRL019%20%28V1%29.md).
+O GRL019 guarda no Lovable Cloud o último relatório importado, as conciliações, os estornos e as preferências de colunas (Fase 3). A exportação financeira (Fase 4) pertence a fase posterior do [PRD-06](docs/PRD/PRD-06%20%E2%80%94%20Concilia%C3%A7%C3%A3o%20Banc%C3%A1ria%20GRL019%20%28V1%29.md).
 
-A V1 mantém acesso direto sem login ou perfis no aplicativo. A persistência planejada do GRL019 exige proteção efetiva de acesso interno ao banco e à API antes do uso de dados reais, conforme PRD-06.
+A Central e o GRL053 têm acesso direto. O GRL019 pede apenas a senha única da equipe, validada no servidor, sem e-mail, cadastro ou perfis; trocar a senha encerra as sessões anteriores.
 
 ## 2. Fluxo da Aplicação — GRL053
 
@@ -101,7 +101,7 @@ Status esperados na conferência:
 
 ## 5. Arquitetura da V1
 
-A V1 prioriza simplicidade operacional. Até a Fase 2, ambos os módulos processam os dados em memória no frontend, sem backend ou banco de dados de aplicação. O GRL053 permanece local e sem persistência; no GRL019, a Fase 3 prevê persistência no Lovable Cloud, sem login, senha ou perfis no aplicativo. A proteção de acesso interno ao backend é condição para uso de dados reais. Até a implementação da Fase 3, recarregar a página descarta os dados financeiros e operacionais da sessão; no GRL019, a reimportação preserva as conciliações confirmadas em memória e o navegador conserva apenas preferências de colunas.
+A V1 prioriza simplicidade operacional. Até a Fase 2, ambos os módulos processam os dados em memória no frontend, sem backend ou banco de dados de aplicação. O GRL053 permanece local e sem persistência; no GRL019, a Fase 3 persiste no Lovable Cloud o último relatório, os contratos, as conciliações (com validação, idempotência e estorno no servidor) e as preferências de colunas da equipe, protegidos pela senha única da equipe.
 
 A implementação atual usa React + Vite + TypeScript, com componentes de UI no padrão shadcn/Radix e Tailwind CSS.
 

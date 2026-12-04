@@ -20,7 +20,7 @@ export function ModuleStorage({ module }: { module: "GRL053" | "GRL019" }) {
       <span>
         {module === "GRL053"
           ? "Processamento local. Dados temporários. Arquivos não armazenados no banco de dados."
-          : "Relatório processado no navegador. Conciliações confirmadas ficam salvas no histórico em nuvem."}
+          : "Dados salvos no Lovable Cloud para a equipe: último GRL019 importado, conciliações, estornos e preferências de colunas."}
       </span>
     </p>
   );

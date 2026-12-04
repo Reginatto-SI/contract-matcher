@@ -10,10 +10,11 @@ import { readGrl019Report, type Grl019Report } from "@/lib/grl019/report";
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onImported: (report: Grl019Report) => void;
+  onImported: (report: Grl019Report) => void | Promise<void>;
+  disabled?: boolean;
 }
 
-export function ImportDialog({ open, onOpenChange, onImported }: Props) {
+export function ImportDialog({ open, onOpenChange, onImported, disabled }: Props) {
   const [file, setFile] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -42,8 +43,10 @@ export function ImportDialog({ open, onOpenChange, onImported }: Props) {
     setError("");
     try {
       const report = await readGrl019Report(file);
-      onImported(report);
-      changeOpen(false);
+      await onImported(report);
+      setFile(null);
+      setDragging(false);
+      onOpenChange(false);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Erro ao ler o GRL019.");
     } finally {
@@ -53,7 +56,7 @@ export function ImportDialog({ open, onOpenChange, onImported }: Props) {
 
   return (
     <Dialog open={open} onOpenChange={changeOpen}>
-      <DialogTrigger asChild><Button><Upload aria-hidden="true" />Importar GRL019</Button></DialogTrigger>
+      <DialogTrigger asChild><Button disabled={disabled}><Upload aria-hidden="true" />Importar GRL019</Button></DialogTrigger>
       <DialogContent
         className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto rounded-xl"
         onInteractOutside={(event) => event.preventDefault()}
