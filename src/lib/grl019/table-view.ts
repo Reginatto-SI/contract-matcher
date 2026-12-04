@@ -1,0 +1,142 @@
+import { fmtCents, parseDecimalBR, type Candidato } from "./reconcile";
+import type { ReportColumn } from "./report";
+
+type SystemColumn = {
+  id: string;
+  label: string;
+  monetary?: boolean;
+  value: (row: Candidato) => string | number | null;
+};
+
+export type ViewColumn = ReportColumn | SystemColumn;
+export type ColumnPreference = { id: string; visible: boolean; pinned: boolean };
+export type ColumnSort = { id: string; direction: "asc" | "desc" };
+
+export const systemColumns: SystemColumn[] = [
+  { id: "system:status", label: "SITUAÇÃO DA ANÁLISE", value: (row) => row.exato ? "Valor exato" : row.alertas.length ? "Revisar" : "Candidato" },
+  { id: "system:converted", label: "VALOR CONVERTIDO", monetary: true, value: (row) => row.comparavelCents },
+  { id: "system:difference", label: "DIFERENÇA", monetary: true, value: (row) => row.diferencaCents },
+];
+
+const defaultIds = [
+  systemColumns[0].id, ...[
+    "CONTRATO", "NOME/RAZÃO SOCIAL", "CLIFOR CONTR. VINCULADO", "CONTRATO VINCULADO", "MOEDA", "VALOR NEGOCIAÇÃO",
+  ].map((label) => `original:${JSON.stringify([label, 0])}`),
+  systemColumns[1].id, systemColumns[2].id,
+];
+
+export const isOriginal = (column: ViewColumn): column is ReportColumn => "key" in column;
+export const normalizeSearch = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+export const isMonetary = (column: ViewColumn) => isOriginal(column)
+  ? /^(VALOR|PREÇO)\b/i.test(column.label.trim())
+  : !!column.monetary;
+
+export function defaultPreferences(columns: ViewColumn[]): ColumnPreference[] {
+  const available = new Map(columns.map((column) => [column.id, column]));
+  const defaults = defaultIds.flatMap((id) => {
+    const column = available.get(id) ?? columns.find((item) => isOriginal(item) &&
+      `original:${JSON.stringify([item.label.trim().replace(/\s+/g, " ").toUpperCase(), 0])}` === id);
+    return column ? [column.id] : [];
+  });
+  const visible = new Set(defaults);
+  return [...visible, ...columns.map(({ id }) => id).filter((id) => !visible.has(id))]
+    .map((id) => ({ id, visible: visible.has(id), pinned: false }));
+}
+
+export function mergePreferences(columns: ViewColumn[], saved: ColumnPreference[]) {
+  const defaults = defaultPreferences(columns);
+  const byId = new Map(defaults.map((preference) => [preference.id, preference]));
+  const matching = saved.filter(({ id }) => byId.delete(id));
+  const result = [...matching, ...byId.values()];
+  return result.some(({ visible }) => visible) ? result : defaults;
+}
+
+export const preferenceKey = "grl019.column-preferences.v1";
+
+export function readPreferences(): ColumnPreference[] {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(preferenceKey) ?? "[]");
+    if (!Array.isArray(stored)) return [];
+    return stored.flatMap((item: unknown) => {
+      if (typeof item !== "object" || item === null || !("id" in item) || typeof item.id !== "string" ||
+          !("visible" in item) || typeof item.visible !== "boolean" || !("pinned" in item) || typeof item.pinned !== "boolean") return [];
+      return [{ id: item.id, visible: item.visible, pinned: item.pinned }];
+    });
+  } catch {
+    return [];
+  }
+}
+
+const dayMs = 86400000;
+const dateFormat = new Intl.DateTimeFormat("pt-BR", { timeZone: "UTC" });
+const dateTimeFormat = new Intl.DateTimeFormat("pt-BR", {
+  timeZone: "UTC", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit",
+});
+const numberFormat = new Intl.NumberFormat("pt-BR", { maximumSignificantDigits: 21 });
+const collator = new Intl.Collator("pt-BR", { numeric: true, sensitivity: "base" });
+
+function dateValue(value: unknown, date1904: boolean) {
+  if (typeof value === "number") {
+    const epoch = date1904 ? 24107 : (value < 60 ? 25568 : 25569);
+    const timestamp = Math.round((value - epoch) * dayMs);
+    return Number.isFinite(new Date(timestamp).getTime()) ? timestamp : null;
+  }
+  if (typeof value !== "string") return null;
+  const local = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:\s|$)/.exec(value.trim());
+  const iso = /^(\d{4})-(\d{2})-(\d{2})(?:[T\s]|$)/.exec(value.trim());
+  if (!local && !iso) return null;
+  const [, year, month, day] = iso ?? [null, local[3], local[2], local[1]];
+  const timestamp = Date.UTC(Number(year), Number(month) - 1, Number(day));
+  const date = new Date(timestamp);
+  return date.getUTCDate() === Number(day) && date.getUTCMonth() + 1 === Number(month) ? timestamp : null;
+}
+
+export function originalText(value: unknown, column: ReportColumn): string {
+  if (value == null || value === "") return "";
+  if (typeof value === "boolean") return value ? "Sim" : "Não";
+  if (typeof value !== "number") return String(value);
+  const date = column.date ? dateValue(value, column.date1904) : null;
+  if (date === null) return numberFormat.format(value);
+  if (Number.isInteger(value)) return dateFormat.format(date);
+  const milliseconds = new Date(date).getUTCMilliseconds();
+  return dateTimeFormat.format(date) + (milliseconds ? `,${String(milliseconds).padStart(3, "0")}` : "");
+}
+
+export function cellText(row: Candidato, column: ViewColumn): string {
+  if (isOriginal(column)) return originalText(row.contrato.original[column.key], column);
+  const value = column.value(row);
+  return column.monetary ? fmtCents(value as number | null) : String(value ?? "");
+}
+
+export function sortCandidates(rows: Candidato[], column: ViewColumn | undefined, direction: ColumnSort["direction"]) {
+  if (!column) return rows;
+  const valueOf = (row: Candidato) => {
+    if (!isOriginal(column)) return column.value(row);
+    const value = row.contrato.original[column.key];
+    if (column.date) return dateValue(value, column.date1904);
+    if (isMonetary(column) && typeof value === "string") return parseDecimalBR(value) ?? value;
+    return value;
+  };
+  return rows.map((row) => ({ row, value: valueOf(row) })).sort((a, b) => {
+    if (a.value == null || a.value === "") return b.value == null || b.value === "" ? 0 : 1;
+    if (b.value == null || b.value === "") return -1;
+    const aNumber = typeof a.value === "number";
+    const bNumber = typeof b.value === "number";
+    const comparison = aNumber && bNumber
+      ? Number(a.value) - Number(b.value)
+      : aNumber !== bNumber ? (aNumber ? -1 : 1) : collator.compare(String(a.value), String(b.value));
+    return direction === "asc" ? comparison : -comparison;
+  }).map(({ row }) => row);
+}
+
+export function originalSearchText(row: Candidato["contrato"], columns: ReportColumn[]) {
+  return normalizeSearch(columns.map((column) => {
+    const raw = row.original[column.key];
+    return typeof raw === "number" ? `${raw} ${originalText(raw, column)}` : originalText(raw, column);
+  }).join(" "));
+}
+
+export function filterDate(value: unknown, column: ReportColumn, from: string, to: string) {
+  const date = dateValue(value, column.date1904);
+  return date !== null && (!from || date >= Date.parse(from)) && (!to || date < Date.parse(to) + dayMs);
+}

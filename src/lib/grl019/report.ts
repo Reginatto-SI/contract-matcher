@@ -1,0 +1,62 @@
+import * as XLSX from "xlsx";
+import { readValidatedXlsxSheet, type RawRow } from "@/lib/parseXlsx";
+import { GRL019_LAYOUT } from "./layout";
+import { parseGrl019 } from "./parse";
+
+export interface ReportColumn {
+  id: string;
+  label: string;
+  key: string;
+  date: boolean;
+  date1904: boolean;
+}
+
+export async function readGrl019Report(file: File) {
+  const { workbook, sheet, sheetName } = await readValidatedXlsxSheet(file, GRL019_LAYOUT, { cellNF: true });
+  const range = XLSX.utils.decode_range(sheet["!ref"]);
+  const headerRow = GRL019_LAYOUT.headerRow - 1;
+  if (range.e.r <= headerRow) {
+    throw new Error(`Relatório GRL019: planilha sem dados após o cabeçalho. Aba lida: "${sheetName}".`);
+  }
+  const date1904 = !!workbook.Workbook?.WBProps?.date1904;
+  const names = new Map<string, number>();
+
+  const columns = Array.from({ length: range.e.c - range.s.c + 1 }, (_, index): ReportColumn => {
+    const c = range.s.c + index;
+    const header = sheet[XLSX.utils.encode_cell({ r: headerRow, c })]?.v;
+    const label = String(header ?? "");
+    const occurrence = names.get(label) ?? 0;
+    names.set(label, occurrence + 1);
+    let date = /^DATA\b/i.test(label.trim());
+
+    // O formato da célula permite reconhecer datas em colunas extras sem converter o valor original.
+    for (let r = headerRow + 1; !date && r <= range.e.r; r++) {
+      const cell = sheet[XLSX.utils.encode_cell({ r, c })] as XLSX.CellObject | undefined;
+      if (cell?.t === "n" && cell.z) date = XLSX.SSF.is_date(cell.z);
+    }
+
+    return {
+      id: label.trim() ? `original:${JSON.stringify([label, occurrence])}` : `original:blank:${c}`,
+      label: label.trim() ? label : `Coluna ${XLSX.utils.encode_col(c)}`,
+      key: label.trim() && occurrence === 0 && label !== "__proto__" && label !== "__rowNum__" ? label : `\0${c}`,
+      date,
+      date1904,
+    };
+  });
+
+  const rows = XLSX.utils.sheet_to_json<RawRow>(sheet, {
+    header: columns.map(({ key }) => key),
+    range: { ...range, s: { ...range.s, r: headerRow + 1 } },
+    raw: true,
+    defval: null,
+    blankrows: false,
+  });
+
+  if (rows.length === 0) {
+    throw new Error(`Relatório GRL019: planilha sem dados após o cabeçalho. Aba lida: "${sheetName}".`);
+  }
+
+  return { ...parseGrl019(rows), columns, arquivo: file.name };
+}
+
+export type Grl019Report = Awaited<ReturnType<typeof readGrl019Report>>;

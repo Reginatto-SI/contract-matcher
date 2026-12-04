@@ -1,0 +1,151 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { afterEach, expect, it } from "vitest";
+import * as XLSX from "xlsx";
+import Grl019 from "@/pages/Grl019";
+import { GRL019_LAYOUT } from "@/lib/grl019/layout";
+import { readGrl019Report } from "@/lib/grl019/report";
+import { preferenceKey } from "@/lib/grl019/table-view";
+
+const extraFields = ["DATA EMISSÃO", "DESC.ITEM", "CAMPO COMPLEMENTAR", "OBSERVAÇÃO ADICIONAL"];
+const headers = [...GRL019_LAYOUT.requiredColumns, ...extraFields, ...Array.from({ length: 42 }, (_, index) => `CAMPO ${index + 17}`)];
+
+function spreadsheet(name: string, sheetHeaders: string[], rows: unknown[][]) {
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([[], [], [], [], [], [], sheetHeaders, ...rows]), "Plan1");
+  const bytes: ArrayBuffer = XLSX.write(book, { bookType: name.endsWith(".xls") ? "biff8" : "xlsx", type: "array" });
+  return Object.assign(new File([bytes], name), { arrayBuffer: async () => bytes });
+}
+
+function contract(number: string, value: number, extra = "", currency = "R$", date: number | string = 46000, product = "Milho", type = "RECEBIMENTO") {
+  return [number, "Atendido", "001", "Agricultor de teste", "01234567890", "Cooperativa A", currency, type,
+    value, "20", "Trading A", 0, date, product, extra, "Observação de teste"];
+}
+
+function openImport() {
+  fireEvent.click(screen.getByRole("button", { name: "Importar GRL019" }));
+  return screen.getByRole("dialog", { name: "Importar relatório GRL019" });
+}
+
+function submitImport(dialog: HTMLElement, file: File, drop = false) {
+  const input = within(dialog).getByLabelText("Selecionar arquivo GRL019");
+  if (drop) fireEvent.drop(input.closest("label")!, { dataTransfer: { files: [file] } });
+  else fireEvent.change(input, { target: { files: [file] } });
+  fireEvent.click(within(dialog).getByRole("button", { name: /^Importar$/ }));
+}
+
+function renderModule() {
+  return render(<RouterProvider router={createMemoryRouter([{ path: "/grl019", element: <Grl019 /> }], {
+    initialEntries: ["/grl019"],
+  })} />);
+}
+
+afterEach(() => localStorage.clear());
+
+it("preserva 58 cabeçalhos e os valores originais em XLS e XLSX", async () => {
+  const original = [...headers.slice(0, -1), "CAMPO COMPLEMENTAR"];
+  const row: unknown[] = contract("00027", 9876.123456789, "0012", "US$", 46001.5);
+  row[57] = true;
+  for (const ext of ["xls", "xlsx"]) {
+    const report = await readGrl019Report(spreadsheet(`origem.${ext}`, original, [
+      row,
+      contract("00028", 14, "", "R$", 46000, "Milho", "EXPEDIÇÃO"),
+    ]));
+    expect(report.columns).toHaveLength(58);
+    expect(report.columns.map(({ label }) => label)).toEqual(original);
+    expect(report.expedicoes).toBe(1);
+    expect(report.contratos).toHaveLength(1);
+    const [candidate] = report.contratos;
+    expect(candidate.original[report.columns[57].key]).toBe(true);
+    expect(candidate.original["CAMPO COMPLEMENTAR"]).toBe("0012");
+    expect(candidate.original["CONTRATO"]).toBe("00027");
+    expect(candidate.original["DATA EMISSÃO"]).toBe(46001.5);
+    expect(candidate.original["VALOR NEGOCIAÇÃO"]).toBeCloseTo(9876.123456789, 9);
+    expect(candidate.valorNegociacaoCents).toBe(987612);
+  }
+});
+
+it("filtra campos ocultos, ordena antes da paginação e preserva a análise se a reimportação falhar", async () => {
+  renderModule();
+  expect(screen.getByText("Nenhum relatório importado")).toBeVisible();
+  const dialog = openImport();
+  const rows = Array.from({ length: 27 }, (_, index) =>
+    contract(String(index + 1), 28 - index, index === 26 ? "registro-oculto" : "", index === 26 ? "US$" : "R$",
+      index === 26 ? "03/01/2026" : 46000, index === 26 ? "Soja" : "Milho")
+  );
+  submitImport(dialog, spreadsheet("original.xlsx", headers, rows), true);
+  await screen.findByRole("heading", { name: "original.xlsx" });
+  const table = screen.getByRole("table");
+  const firstContract = () => within(within(table).getAllByRole("row")[1]).getAllByRole("cell")[1];
+
+  fireEvent.change(screen.getByLabelText("PTAX negociada (USD)"), { target: { value: "5,10" } });
+  fireEvent.change(screen.getByLabelText("Valor recebido (R$)"), { target: { value: "10,20" } });
+  expect(firstContract()).toHaveTextContent("27");
+  expect(within(table).getByText("Valor exato")).toBeVisible();
+
+  fireEvent.click(within(table).getByRole("button", { name: "VALOR NEGOCIAÇÃO" }));
+  expect(firstContract()).toHaveTextContent("27");
+  fireEvent.click(screen.getByRole("button", { name: "Próxima página" }));
+  expect(firstContract()).toHaveTextContent("2");
+  fireEvent.click(within(table).getByRole("button", { name: "VALOR NEGOCIAÇÃO" }));
+  expect(firstContract()).toHaveTextContent(/^1$/);
+
+  fireEvent.change(screen.getByLabelText("Pesquisa global"), { target: { value: "registro-oculto" } });
+  expect(firstContract()).toHaveTextContent("27");
+  expect(screen.getByText("1–1 de 1 candidatos")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Ver detalhes do contrato 27" }));
+  const details = screen.getByRole("dialog", { name: "Contrato 27" });
+  expect(within(details).getByText("registro-oculto")).toBeVisible();
+  fireEvent.keyDown(details, { key: "Escape" });
+  fireEvent.change(screen.getByLabelText("Pesquisa global"), { target: { value: "" } });
+
+  fireEvent.click(screen.getByRole("button", { name: "Mais filtros" }));
+  const advanced = screen.getByRole("dialog", { name: "Mais filtros" });
+  fireEvent.change(within(advanced).getByLabelText("Produto"), { target: { value: "soja" } });
+  fireEvent.change(within(advanced).getByLabelText("Moeda"), { target: { value: "USD" } });
+  const dateField = within(advanced).getByLabelText("Campo de data");
+  const dateOption = within(dateField).getByRole<HTMLOptionElement>("option", { name: "DATA EMISSÃO" });
+  fireEvent.change(dateField, { target: { value: dateOption.value } });
+  fireEvent.change(within(advanced).getByLabelText("Data inicial"), { target: { value: "2026-01-03" } });
+  fireEvent.change(within(advanced).getByLabelText("Data final"), { target: { value: "2026-01-03" } });
+  fireEvent.click(within(advanced).getByRole("button", { name: "Aplicar filtros" }));
+  expect(firstContract()).toHaveTextContent("27");
+  expect(screen.getByText("1–1 de 1 candidatos")).toBeVisible();
+
+  const replacement = openImport();
+  submitImport(replacement, spreadsheet("invalido.xlsx", ["OUTRO"], [["sem GRL019"]]));
+  expect(await within(replacement).findByRole("alert")).toHaveTextContent(/colunas obrigatórias/);
+  fireEvent.click(within(replacement).getByRole("button", { name: "Cancelar" }));
+  expect(screen.getByRole("heading", { name: "original.xlsx" })).toBeVisible();
+  expect(firstContract()).toHaveTextContent("27");
+}, 15_000);
+
+it("salva visibilidade, ordem e fixação sem armazenar dados do relatório e recupera preferências", async () => {
+  const file = spreadsheet("origem.xlsx", headers, [contract("101", 123456.987, "conteudo-privado")]);
+  const view = renderModule();
+  submitImport(openImport(), file);
+  await screen.findByRole("heading", { name: "origem.xlsx" });
+  fireEvent.click(screen.getByRole("button", { name: "Colunas" }));
+  const columns = screen.getByRole("dialog", { name: "Colunas da tabela" });
+  fireEvent.change(within(columns).getByLabelText("Pesquisar colunas"), { target: { value: "complementar" } });
+  fireEvent.click(within(columns).getByRole("checkbox", { name: "CAMPO COMPLEMENTAR" }));
+  fireEvent.click(within(columns).getByRole("button", { name: "Mover CAMPO COMPLEMENTAR para antes" }));
+  fireEvent.click(within(columns).getByRole("button", { name: "Fixar CAMPO COMPLEMENTAR à esquerda" }));
+  fireEvent.click(within(columns).getByRole("button", { name: "Salvar preferências" }));
+
+  const raw = localStorage.getItem(preferenceKey)!;
+  expect(raw).not.toMatch(/conteudo-privado|123456|origem\.xlsx|01234567890/);
+  const stored = JSON.parse(raw) as { id: string; visible: boolean; pinned: boolean }[];
+  expect(stored.find(({ id }) => id.includes("CAMPO COMPLEMENTAR"))).toMatchObject({ visible: true, pinned: true });
+  expect(stored.findIndex(({ id }) => id.includes("CAMPO COMPLEMENTAR")))
+    .toBeLessThan(stored.findIndex(({ id }) => id.includes("DESC.ITEM")));
+  view.unmount();
+
+  renderModule();
+  submitImport(openImport(), spreadsheet("outro.xls", [...headers.slice(0, 16), "COLUNA NOVA"], [contract("102", 1, "novo-valor")]));
+  await screen.findByRole("heading", { name: "outro.xls" });
+  const table = screen.getByRole("table");
+  expect(within(table).getAllByRole("columnheader")[0]).toHaveTextContent("CAMPO COMPLEMENTAR");
+  expect(within(table).getByText("novo-valor")).toBeVisible();
+  expect(within(table).queryByText("conteudo-privado")).not.toBeInTheDocument();
+}, 15_000);
