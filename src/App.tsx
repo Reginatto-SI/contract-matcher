@@ -11,7 +11,7 @@ import NotFound from "./pages/NotFound.tsx";
 
 const queryClient = new QueryClient();
 
-function RouteError() {
+function RouteError(): never {
   throw useRouteError();
 }
 
