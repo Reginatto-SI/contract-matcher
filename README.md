@@ -22,13 +22,15 @@ A aplicação funciona como uma “planilha avançada”: simples, local, determ
 | --- | --- | --- |
 | `/` | JM — Central de Conferência | Acesso aos dois módulos |
 | `/grl053` | Conferência de Contratos | Importação, cruzamento, conferência e exportação |
-| `/grl019` | Conciliação Bancária | Importação do GRL019, pesquisa por trading, comparação pelo valor recebido e PTAX negociada editável |
+| `/grl019` | Conciliação Bancária | Importação do GRL019, pesquisa por saldo, seleção múltipla, PTAX individual, conciliação parcial/integral e histórico temporário |
 
 As três rotas têm acesso direto. Em produção, configure o servidor para entregar `index.html` nas rotas da aplicação.
 
 Ambos os módulos processam arquivos em memória no navegador. Ao sair com uma análise em andamento, a interface pede confirmação. Cancelar mantém a análise. Confirmar descarta os dados do módulo. A recarga ou o fechamento da aba usa a confirmação nativa do navegador.
 
-O histórico em nuvem, a autenticação do GRL019 e a exportação financeira desse módulo pertencem a fases posteriores do [PRD-06](docs/PRD/PRD-06%20%E2%80%94%20Concilia%C3%A7%C3%A3o%20Banc%C3%A1ria%20GRL019%20%28V1%29.md).
+A persistência e o histórico em nuvem do GRL019 (Fase 3) e a exportação financeira (Fase 4) pertencem a fases posteriores do [PRD-06](docs/PRD/PRD-06%20%E2%80%94%20Concilia%C3%A7%C3%A3o%20Banc%C3%A1ria%20GRL019%20%28V1%29.md).
+
+A V1 mantém acesso direto sem login ou perfis no aplicativo. A persistência planejada do GRL019 exige proteção efetiva de acesso interno ao banco e à API antes do uso de dados reais, conforme PRD-06.
 
 ## 2. Fluxo da Aplicação — GRL053
 
@@ -99,15 +101,7 @@ Status esperados na conferência:
 
 ## 5. Arquitetura da V1
 
-A V1 prioriza simplicidade operacional:
-
-- Tudo é processado **em memória** no frontend.
-- Não existe backend de aplicação.
-- Não existe banco de dados.
-- Não existe persistência.
-- Não existe login, senha ou controle de acesso.
-- Ao atualizar a página, os dados carregados são perdidos.
-- A reimportação não cria histórico nem persistência; o comportamento operacional detalhado deve seguir a decisão registrada nos PRDs/análises.
+A V1 prioriza simplicidade operacional. Até a Fase 2, ambos os módulos processam os dados em memória no frontend, sem backend ou banco de dados de aplicação. O GRL053 permanece local e sem persistência; no GRL019, a Fase 3 prevê persistência no Lovable Cloud, sem login, senha ou perfis no aplicativo. A proteção de acesso interno ao backend é condição para uso de dados reais. Até a implementação da Fase 3, recarregar a página descarta os dados financeiros e operacionais da sessão; no GRL019, a reimportação preserva as conciliações confirmadas em memória e o navegador conserva apenas preferências de colunas.
 
 A implementação atual usa React + Vite + TypeScript, com componentes de UI no padrão shadcn/Radix e Tailwind CSS.
 
@@ -170,7 +164,7 @@ Essa divisão é uma referência de responsabilidade, não uma autorização par
 
 ## 8. Decisões Consolidadas da V1
 
-Estas decisões devem ser preservadas para evitar regressões futuras:
+Estas decisões do GRL053 devem ser preservadas para evitar regressões futuras. As regras específicas do GRL019, inclusive a persistência planejada, estão no PRD-06:
 
 - Matching usa **somente** contrato cliente + nota fiscal.
 - Placa nunca altera o status principal.
@@ -194,7 +188,7 @@ Estas decisões devem ser preservadas para evitar regressões futuras:
 
 ## 9. Limitações Conhecidas da V1
 
-As limitações abaixo são comportamento esperado da V1, não bug:
+As limitações abaixo são comportamento esperado do GRL053 e, quanto aos dados operacionais e financeiros, também do GRL019 até a Fase 2, não bug. As preferências de colunas do GRL019 já são salvas localmente:
 
 - Atualizar a página perde toda a análise.
 - Fechar a aba perde toda a análise.
