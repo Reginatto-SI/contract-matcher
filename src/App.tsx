@@ -1,14 +1,22 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { createBrowserRouter, RouterProvider } from "react-router-dom";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
-import Index from "./pages/Index.tsx";
+import ModuleCenter from "./pages/ModuleCenter";
+import Grl053 from "./pages/Grl053";
 import Grl019 from "./pages/Grl019.tsx";
 import NotFound from "./pages/NotFound.tsx";
 
 const queryClient = new QueryClient();
+
+const router = createBrowserRouter([
+  { path: "/", element: <ModuleCenter /> },
+  { path: "/grl053", element: <Grl053 /> },
+  { path: "/grl019", element: <Grl019 /> },
+  { path: "*", element: <NotFound /> },
+]);
 
 const App = () => (
   <ErrorBoundary>
@@ -16,14 +24,7 @@ const App = () => (
       <TooltipProvider>
         <Toaster />
         <Sonner />
-        <BrowserRouter>
-          <Routes>
-            <Route path="/" element={<Index />} />
-            <Route path="/grl019" element={<Grl019 />} />
-            {/* ADD ALL CUSTOM ROUTES ABOVE THE CATCH-ALL "*" ROUTE */}
-            <Route path="*" element={<NotFound />} />
-          </Routes>
-        </BrowserRouter>
+        <RouterProvider router={router} />
       </TooltipProvider>
     </QueryClientProvider>
   </ErrorBoundary>

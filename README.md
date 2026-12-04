@@ -16,7 +16,21 @@ A aplicação funciona como uma “planilha avançada”: simples, local, determ
 
 ---
 
-## 2. Fluxo da Aplicação
+## Módulos
+
+| Rota | Módulo | Fluxo disponível |
+| --- | --- | --- |
+| `/` | JM — Central de Conferência | Acesso aos dois módulos |
+| `/grl053` | Conferência de Contratos | Importação, cruzamento, conferência e exportação |
+| `/grl019` | Conciliação Bancária | Importação do GRL019, pesquisa por trading, comparação pelo valor recebido e PTAX negociada editável |
+
+As três rotas têm acesso direto. Em produção, configure o servidor para entregar `index.html` nas rotas da aplicação.
+
+Ambos os módulos processam arquivos em memória no navegador. Ao sair com uma análise em andamento, a interface pede confirmação. Cancelar mantém a análise. Confirmar descarta os dados do módulo. A recarga ou o fechamento da aba usa a confirmação nativa do navegador.
+
+O histórico em nuvem, a autenticação do GRL019 e a exportação financeira desse módulo pertencem a fases posteriores do [PRD-06](docs/PRD/PRD-06%20%E2%80%94%20Concilia%C3%A7%C3%A3o%20Banc%C3%A1ria%20GRL019%20%28V1%29.md).
+
+## 2. Fluxo da Aplicação — GRL053
 
 ```text
 Importar Base

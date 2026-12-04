@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { AnalysisExitGuard } from "@/components/AnalysisExitGuard";
 import { UploadScreen } from "@/components/UploadScreen";
 import { ResultsScreen } from "@/components/ResultsScreen";
 import { readXlsx } from "@/lib/parseXlsx";
@@ -15,7 +16,7 @@ interface ResultsState {
   compIgnoradasFsCargaRecusada: number;
 }
 
-const Index = () => {
+const Grl053 = () => {
   const [results, setResults] = useState<ResultsState | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -78,16 +79,23 @@ const Index = () => {
 
   if (results) {
     return (
-      <ResultsScreen
-        empresa={results.empresa}
-        cliente={results.cliente}
-        rows={results.rows}
-        baseTotalArquivo={results.baseTotalArquivo}
-        baseIgnoradasModalidade={results.baseIgnoradasModalidade}
-        baseIgnoradasCargaRecusada={results.baseIgnoradasCargaRecusada}
-        compIgnoradasFsCargaRecusada={results.compIgnoradasFsCargaRecusada}
-        onReset={() => setResults(null)}
-      />
+      <>
+        <AnalysisExitGuard active />
+        <ResultsScreen
+          empresa={results.empresa}
+          cliente={results.cliente}
+          rows={results.rows}
+          baseTotalArquivo={results.baseTotalArquivo}
+          baseIgnoradasModalidade={results.baseIgnoradasModalidade}
+          baseIgnoradasCargaRecusada={results.baseIgnoradasCargaRecusada}
+          compIgnoradasFsCargaRecusada={results.compIgnoradasFsCargaRecusada}
+          onReset={() => {
+            if (window.confirm("Descartar a análise atual e iniciar uma nova conferência?")) {
+              setResults(null);
+            }
+          }}
+        />
+      </>
     );
   }
 
@@ -96,4 +104,4 @@ const Index = () => {
   );
 };
 
-export default Index;
+export default Grl053;

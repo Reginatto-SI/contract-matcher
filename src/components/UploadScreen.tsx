@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { AnalysisExitGuard } from "@/components/AnalysisExitGuard";
+import { BackToModules, ModuleStorage } from "@/components/ModuleNavigation";
 import { Upload, FileSpreadsheet, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { AppVersionLabel } from "@/components/AppVersionLabel";
@@ -60,18 +61,21 @@ const FilePicker = ({ label, hint, file, onChange }: FilePickerProps) => {
         if (f) onChange(f);
       }}
       className={cn(
-        "border-2 border-dashed rounded-lg p-6 text-center transition-colors cursor-pointer bg-muted/30",
+        "border-2 border-dashed rounded-lg p-6 text-center transition-colors cursor-pointer bg-muted/30 focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2",
         drag
           ? "border-primary bg-primary-soft"
           : "border-border hover:border-primary/60",
       )}
-      onClick={() => ref.current?.click()}
+      onClick={(event) => {
+        if (event.target !== ref.current) ref.current?.click();
+      }}
     >
       <input
         ref={ref}
         type="file"
         accept=".xlsx,.xls"
-        className="hidden"
+        aria-label={label}
+        className="sr-only"
         onChange={(e) => onChange(e.target.files?.[0] ?? null)}
       />
       {file ? (
@@ -87,6 +91,7 @@ const FilePicker = ({ label, hint, file, onChange }: FilePickerProps) => {
             type="button"
             variant="ghost"
             size="icon"
+            aria-label={`Remover ${file.name}`}
             onClick={(e) => {
               e.stopPropagation();
               onChange(null);
@@ -152,6 +157,7 @@ export const UploadScreen = ({ onSubmit, loading, error }: Props) => {
 
   return (
     <div className="min-h-screen bg-background">
+      <AnalysisExitGuard active={!!(baseFile || compFile || loading)} />
       <header className="border-b bg-card">
         <div className="mx-auto flex max-w-6xl flex-col gap-3 px-6 py-4 sm:flex-row sm:items-start sm:justify-between">
           <div>
@@ -159,12 +165,10 @@ export const UploadScreen = ({ onSubmit, loading, error }: Props) => {
             <p className="text-sm text-muted-foreground">
               Cruzamento entre GRL053 (cooperativa) e relatório do cliente
             </p>
+            <ModuleStorage module="GRL053" />
           </div>
-          {/* Botão no header para orientar o usuário antes da importação do relatório base GRL053. */}
-          <div className="flex shrink-0 gap-2">
-            <Button variant="outline" size="sm" asChild>
-              <Link to="/grl019">Conciliação GRL019</Link>
-            </Button>
+          <div className="flex shrink-0 flex-wrap gap-2">
+            <BackToModules />
             <Grl053FiltersDialog />
           </div>
         </div>

@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render as renderComponent, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import type { ReactElement } from "react";
 import { describe, expect, it } from "vitest";
 import { ResultsScreen } from "@/components/ResultsScreen";
 import type { MatchedRow } from "@/lib/match";
@@ -17,6 +19,9 @@ Object.defineProperty(window, "matchMedia", {
     dispatchEvent: () => {},
   }),
 });
+
+const render = (screen: ReactElement) =>
+  renderComponent(screen, { wrapper: MemoryRouter });
 
 const row = (overrides: Partial<MatchedRow> = {}): MatchedRow => ({
   id: 1,

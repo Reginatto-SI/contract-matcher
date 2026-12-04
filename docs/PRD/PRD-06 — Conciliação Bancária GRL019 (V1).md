@@ -109,7 +109,13 @@ Uma tela desktop-first no padrão visual existente, com navegação independente
 
 Proposta: Excel com resumo por agricultor e detalhamento por contrato/conciliação. Colunas candidatas: cooperativa, agricultor, contrato MX, trading, contrato vinculado, produto, safra, moeda, valores originais, taxa aplicada quando pertinente, parcela conciliada BRL, situação e observações. Agrupamento final depende de validação operacional. Exportar valor bruto conciliado, sem deduções ou cálculo de líquido a pagar. Incluir PTAX efetivamente aplicada e valor na moeda contratual para USD. Não incluir data/documento bancário fictícios nem anexar a foto. Não apresentar valores a pagar como definitivos se regras de repasse não estiverem homologadas. Exportar somente itens explicitamente confirmados; pendências, se exportadas para análise, devem ficar separadas e identificadas. Usar dados fictícios em exemplos públicos.
 
+### Fase 1.1 — Acesso ao módulo
+
+A Central de Módulos (`/`) oferece acesso direto ao GRL019 (`/grl019`) e ao GRL053 (`/grl053`). O cabeçalho do GRL019 indica processamento local e apresenta uma ação de retorno à Central. A saída com dados em andamento exige confirmação de descarte.
+
 ## 8. Persistência e limites
+
+Na fase 1.1, importação, pesquisa e comparação do GRL019 usam apenas a memória do navegador. O histórico em nuvem e a autenticação estão previstos para uma fase posterior do GRL019. A Central e o GRL053 têm rotas independentes, com acesso direto.
 
 A arquitetura atual do GRL053 é em memória; preservá-la. O novo módulo GRL019 terá persistência no Lovable Cloud, conforme decisão de 04/12/2026, para recuperar conciliações e parcelas de dias anteriores. Não cadastrar extratos, bancos ou comprovantes. A persistência é de contratos importados, referências internas de análise e alocações confirmadas, não de lançamentos bancários.
 

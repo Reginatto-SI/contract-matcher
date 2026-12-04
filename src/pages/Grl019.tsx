@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
-import { AlertTriangle, ArrowLeft, CheckCircle2, DollarSign, FileSpreadsheet, ListChecks, Unlink, Upload } from "lucide-react";
+import { AnalysisExitGuard } from "@/components/AnalysisExitGuard";
+import { BackToModules, ModuleStorage } from "@/components/ModuleNavigation";
+import { AlertTriangle, CheckCircle2, DollarSign, FileSpreadsheet, ListChecks, Unlink, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -78,6 +79,7 @@ const Grl019 = () => {
 
   return (
     <div className="min-h-screen bg-background">
+      <AnalysisExitGuard active={!!(data || loading || referencia || ptaxText || busca)} />
       <header className="border-b bg-card">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-6 py-4">
           <div>
@@ -85,24 +87,21 @@ const Grl019 = () => {
             <p className="text-sm text-muted-foreground">
               Pesquisa de contratos por valor recebido. Nenhuma conciliação é confirmada automaticamente.
             </p>
+            <ModuleStorage module="GRL019" />
           </div>
-          <Button variant="outline" size="sm" asChild>
-            <Link to="/">
-              <ArrowLeft className="h-4 w-4" /> Conferência de Contratos
-            </Link>
-          </Button>
+          <BackToModules />
         </div>
       </header>
 
       <main className="mx-auto max-w-7xl space-y-4 px-6 py-6">
         <Card className="flex flex-wrap items-center gap-4 p-4">
-          <label className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-dashed px-4 py-2 text-sm hover:border-primary">
-            <Upload className="h-4 w-4" />
+          <label className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-dashed px-4 py-2 text-sm hover:border-primary focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2">
+            <Upload aria-hidden="true" className="h-4 w-4" />
             {loading ? "Lendo..." : data ? "Trocar GRL019" : "Importar GRL019 original (.xlsx/.xls)"}
             <input
               type="file"
               accept=".xlsx,.xls"
-              className="hidden"
+              className="sr-only"
               onChange={(e) => {
                 handleFile(e.target.files?.[0]);
                 e.target.value = "";
