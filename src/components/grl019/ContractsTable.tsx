@@ -2,27 +2,35 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, FileSearch } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
-import type { Candidato } from "@/lib/grl019/reconcile";
-import { cellText, isMonetary, isOriginal, type ColumnSort, type ViewColumn } from "@/lib/grl019/table-view";
+import { exactUsd, formatBalance, formatPtax } from "@/lib/grl019/money";
+import type { Grl019Contrato } from "@/lib/grl019/parse";
+import { cellText, isMonetary, isOriginal, type ColumnSort, type SessionCandidate, type ViewColumn } from "@/lib/grl019/table-view";
 
 const PAGE_SIZE = 25;
-const ACTIONS_WIDTH = 84;
+const SELECTION_WIDTH = 46;
 const SCROLLABLE_COLUMN_WIDTH = 136;
 
 interface Props {
-  rows: Candidato[];
+  rows: SessionCandidate[];
   columns: { column: ViewColumn; pinned: boolean }[];
   page: number;
   onPageChange: (page: number) => void;
   sort: ColumnSort | null;
   onSort: (id: string) => void;
-  onDetails: (row: Candidato, trigger: HTMLButtonElement) => void;
+  ptaxOverrides: ReadonlyMap<Grl019Contrato, string>;
+  onSelect: (contract: Grl019Contrato, checked: boolean) => void;
+  onAmount: (contract: Grl019Contrato, text: string) => void;
+  onPtax: (contract: Grl019Contrato, text: string) => void;
   imported: boolean;
 }
 
-export function ContractsTable({ rows, columns, page, onPageChange, sort, onSort, onDetails, imported }: Props) {
+export function ContractsTable({
+  rows, columns, page, onPageChange, sort, onSort, ptaxOverrides, onSelect, onAmount, onPtax, imported,
+}: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const [viewportWidth, setViewportWidth] = useState(0);
 
@@ -34,20 +42,27 @@ export function ContractsTable({ rows, columns, page, onPageChange, sort, onSort
     return () => observer.disconnect();
   }, []);
 
+  // Mantenha a linha no lugar enquanto o operador digita em uma coluna que afeta a ordem.
+  const [editingOrder, setEditingOrder] = useState<Map<number, number> | null>(null);
+  const orderedRows = editingOrder ? [...rows].sort((a, b) =>
+    (editingOrder.get(a.rowId) ?? rows.length) - (editingOrder.get(b.rowId) ?? rows.length)) : rows;
+  function keepOrder() {
+    setEditingOrder(new Map(rows.map(({ rowId }, index) => [rowId, index])));
+  }
+
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
   const safePage = Math.min(page, pages - 1);
   const start = safePage * PAGE_SIZE;
-  const pageRows = rows.slice(start, start + PAGE_SIZE);
+  const pageRows = orderedRows.slice(start, start + PAGE_SIZE);
 
-  let offset = 0;
+  let offset = SELECTION_WIDTH;
   const tableColumns = columns.map(({ column, pinned }) => {
     const width = pinned && viewportWidth < 500 ? 128 : column.label.length > 18 ? 216 : 152;
-    const pinLimit = viewportWidth - ACTIONS_WIDTH - SCROLLABLE_COLUMN_WIDTH;
+    const pinLimit = viewportWidth - SCROLLABLE_COLUMN_WIDTH;
     const left = pinned && offset + width <= pinLimit ? offset : undefined;
     offset += width;
     return { column, left, width, monetary: isMonetary(column) };
   });
-  const actionsWidth = Math.max(ACTIONS_WIDTH, viewportWidth - offset);
   const partialPinning = tableColumns.some(({ left }, index) => columns[index].pinned && left === undefined);
 
   return (
@@ -57,14 +72,19 @@ export function ContractsTable({ rows, columns, page, onPageChange, sort, onSort
       </p>}
       <div ref={viewport} role="region" aria-label="Tabela de contratos" tabIndex={0}
         className="max-h-[60vh] overflow-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-        <table className="table-fixed border-separate border-spacing-0 text-sm" style={{ width: offset + actionsWidth }}>
+        <table className="table-fixed border-separate border-spacing-0 text-sm" style={{ width: Math.max(offset, viewportWidth) }}>
           <caption className="sr-only">Candidatos à conciliação do GRL019</caption>
           <colgroup>
-            {tableColumns.map(({ column, width }) => <col key={column.id} style={{ width }} />)}
-            <col style={{ width: actionsWidth }} />
+            <col style={{ width: SELECTION_WIDTH }} />
+            {tableColumns.map(({ column, width }, index) => (
+              <col key={column.id} style={{ width: width + (index === tableColumns.length - 1 ? Math.max(0, viewportWidth - offset) : 0) }} />
+            ))}
           </colgroup>
           <TableHeader>
             <TableRow>
+              <TableHead scope="col" className="sticky left-0 top-0 z-30 h-auto border-b border-r bg-muted px-0">
+                <span className="sr-only">Selecionar contratos</span>
+              </TableHead>
               {tableColumns.map(({ column, left, monetary }) => {
                 const direction = sort?.id === column.id ? sort.direction : null;
                 const Icon = direction === "asc" ? ArrowUp : direction === "desc" ? ArrowDown : ArrowDownUp;
@@ -84,39 +104,72 @@ export function ContractsTable({ rows, columns, page, onPageChange, sort, onSort
                   </TableHead>
                 );
               })}
-              <TableHead scope="col" className="sticky right-0 top-0 z-20 h-auto border-b border-l bg-muted px-3 py-2 text-right text-xs">Detalhes</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {pageRows.map((row, index) => (
-              <TableRow key={start + index} className={cn("group", row.exato && "bg-success-soft")}>
-                {tableColumns.map(({ column, left, monetary }) => {
-                  const text = cellText(row, column);
-                  return (
-                    <TableCell key={column.id} title={text || undefined}
-                      className={cn("border-b px-3 py-2.5", monetary && "text-right tabular-nums",
-                        left !== undefined && "sticky z-[1] border-r bg-card group-hover:bg-muted",
-                        left !== undefined && row.exato && "bg-success-soft group-hover:bg-success-soft",
-                        column.id === "system:difference" && row.exato && "font-semibold text-success")}
-                      style={{ left }}>
-                      {column.id === "system:status" ? (
-                        <Badge variant={row.alertas.length && !row.exato ? "outline" : "secondary"}
-                          className={cn(row.exato && "bg-success-soft text-success", !row.exato && row.alertas.length && "border-warning text-foreground")}>
-                          {text}
-                        </Badge>
-                      ) : <span className="block truncate">{text || "—"}</span>}
-                    </TableCell>
-                  );
-                })}
-                <TableCell className={cn("sticky right-0 z-[1] border-b border-l bg-card px-3 py-1.5 text-right group-hover:bg-muted",
-                  row.exato && "bg-success-soft group-hover:bg-success-soft")}>
-                  <Button variant="ghost" size="icon" className="size-8" aria-label={`Ver detalhes do contrato ${row.contrato.contrato}`}
-                    onClick={(event) => onDetails(row, event.currentTarget)}>
-                    <FileSearch aria-hidden="true" />
-                  </Button>
-                </TableCell>
-              </TableRow>
-            ))}
+            {pageRows.map((row) => {
+              const selected = !!row.draft;
+              const description = `${row.contrato.contrato} · ${row.contrato.empresa}`;
+              const highlight = selected ? "bg-primary-soft" : row.exato ? "bg-success-soft" : "";
+              return (
+                <TableRow key={row.rowId} className={cn("group", highlight)}>
+                  <TableCell className={cn("sticky left-0 z-10 border-b border-r bg-card px-0 py-2 text-center", highlight)}
+                    title={row.account.issue ?? `Contrato ${description}`}>
+                    <Checkbox checked={selected} disabled={!!row.account.issue && !selected}
+                      aria-label={`Selecionar contrato ${description}`}
+                      aria-description={row.account.issue ?? undefined}
+                      onCheckedChange={(checked) => onSelect(row.contrato, checked === true)} />
+                  </TableCell>
+                  {tableColumns.map(({ column, left, monetary }) => {
+                    const text = cellText(row, column);
+                    const issue = row.account.issue ?? row.alertas.join(" · ");
+                    const tooltip = column.id === "system:status" && issue ? issue
+                      : column.id === "system:balance" && row.account.balance !== null && row.contrato.moeda === "USD"
+                        ? exactUsd(row.account.balance) : text || undefined;
+                    const editPtax = column.id === "system:ptax" && row.contrato.moeda === "USD" && !row.account.issue;
+                    return (
+                      <TableCell key={column.id} title={tooltip}
+                        className={cn("border-b px-3 py-2.5", monetary && "text-right tabular-nums",
+                          left !== undefined && "sticky z-[1] border-r bg-card",
+                          left !== undefined && highlight,
+                          column.id === "system:difference" && row.exato && "font-semibold text-success")}
+                        style={{ left }}>
+                        {editPtax ? (
+                          <Input aria-label={`PTAX do contrato ${description}`} inputMode="decimal"
+                            className="h-8 min-w-0 bg-card px-2 text-right text-sm tabular-nums"
+                            placeholder={row.ptaxMicros === null ? "PTAX comum" : formatPtax(row.ptaxMicros)}
+                            value={ptaxOverrides.get(row.contrato) ?? ""}
+                            aria-invalid={row.ptaxMicros === null && (selected || !!ptaxOverrides.get(row.contrato))}
+                            onFocus={keepOrder} onBlur={() => setEditingOrder(null)}
+                            onChange={(event) => onPtax(row.contrato, event.target.value)} />
+                        ) : column.id === "system:allocation" && row.draft ? (
+                          <Input aria-label={`Valor a conciliar do contrato ${description}`} inputMode="decimal"
+                            className="h-8 min-w-0 bg-card px-2 text-right text-sm tabular-nums"
+                            value={row.draft.text} placeholder="0,00" aria-invalid={!!row.draft.issue}
+                            onFocus={keepOrder} onBlur={() => setEditingOrder(null)}
+                            onChange={(event) => onAmount(row.contrato, event.target.value)} />
+                        ) : column.id === "system:status" ? (
+                          <Badge variant={issue ? "outline" : "secondary"}
+                            className={cn("whitespace-normal", row.account.paid > 0 && row.account.balance === 0 && "bg-success-soft text-success",
+                              row.exato && !row.account.issue && "bg-success-soft text-success",
+                              row.account.issue && row.account.balance !== 0 && "border-warning text-foreground")}>
+                            {text}
+                          </Badge>
+                        ) : (
+                          <>
+                            <span className="block truncate">{text || "—"}</span>
+                            {column.id === "system:balance" && row.draft?.balanceAfter != null && row.contrato.moeda &&
+                              <span className="block text-xs text-muted-foreground">
+                                Após: {formatBalance(row.draft.balanceAfter, row.contrato.moeda)}
+                              </span>}
+                          </>
+                        )}
+                      </TableCell>
+                    );
+                  })}
+                </TableRow>
+              );
+            })}
           </TableBody>
         </table>
       </div>

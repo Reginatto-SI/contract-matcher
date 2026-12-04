@@ -4,6 +4,7 @@ export type Moeda = "BRL" | "USD";
 
 export interface Grl019Contrato {
   original: RawRow;
+  formattedIds?: Record<string, string>;
   contrato: string;
   status: string;
   codClifor: string;
@@ -13,7 +14,7 @@ export interface Grl019Contrato {
   produto: string;
   safra: string;
   dataPagamento: string;
-  moeda: Moeda;
+  moeda: Moeda | null;
   moedaOriginal: string;
   /** AJ — VALOR NEGOCIAÇÃO em centavos da moeda contratual. */
   valorNegociacaoCents: number | null;
@@ -34,13 +35,19 @@ export interface Grl019Import {
 
 const str = (v: unknown) => String(v ?? "").replace(/\u00a0/g, " ").trim();
 
-export function toCents(v: unknown): number | null {
-  if (v === null || v === undefined || v === "") return null;
-  if (typeof v === "number") return Number.isFinite(v) ? Math.round(v * 100) : null;
-  const s = str(v);
-  if (!s) return null;
-  const n = s.includes(",") ? Number(s.replace(/\./g, "").replace(",", ".")) : Number(s);
-  return Number.isFinite(n) ? Math.round(n * 100) : null;
+export function toCents(value: unknown): number | null {
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  const text = str(value);
+  const grouped = /^-?\d{1,3}(\.\d{3})+,\d+$/.test(text);
+  const normalized = (grouped ? text.replace(/\./g, "") : text).replace(",", ".");
+  const match = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(normalized);
+  if (!match || (typeof value === "string" && match[4])) return null;
+  const [, sign, integer, fraction = "", exponent = "0"] = match;
+  const decimalIndex = integer.length + Number(exponent) + 2;
+  if (decimalIndex < 0) return 0;
+  const digits = integer + fraction;
+  const cents = Number(digits.slice(0, decimalIndex).padEnd(decimalIndex, "0")) + Number(digits[decimalIndex] >= "5");
+  return Number.isSafeInteger(cents) ? (sign === "-" ? -cents : cents) : null;
 }
 
 function fmtDate(v: unknown): string {
@@ -52,8 +59,12 @@ function fmtDate(v: unknown): string {
   return str(v);
 }
 
-export function parseMoeda(v: unknown): Moeda {
-  return /US/i.test(str(v)) ? "USD" : "BRL";
+export function parseMoeda(v: unknown): Moeda | null {
+  const label = str(v).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
+  const aliases = label.split(/\s*-\s*/).map((part) => part.trim());
+  const usd = aliases.some((part) => /^(US\$|US|USD|DOLAR(?: AMERICANO)?)$/.test(part));
+  const brl = aliases.some((part) => /^(R\$|BRL|REAL(?: BRASILEIRO)?|REAIS)$/.test(part));
+  return usd === brl ? null : usd ? "USD" : "BRL";
 }
 
 // Unidade de trabalho = contratos de RECEBIMENTO (agricultor); expedições só contam no resumo.
