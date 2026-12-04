@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createBrowserRouter, RouterProvider } from "react-router-dom";
+import { createBrowserRouter, RouterProvider, useRouteError } from "react-router-dom";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -11,11 +11,20 @@ import NotFound from "./pages/NotFound.tsx";
 
 const queryClient = new QueryClient();
 
+function RouteError() {
+  throw useRouteError();
+}
+
 const router = createBrowserRouter([
-  { path: "/", element: <ModuleCenter /> },
-  { path: "/grl053", element: <Grl053 /> },
-  { path: "/grl019", element: <Grl019 /> },
-  { path: "*", element: <NotFound /> },
+  {
+    errorElement: <RouteError />,
+    children: [
+      { path: "/", element: <ModuleCenter /> },
+      { path: "/grl053", element: <Grl053 /> },
+      { path: "/grl019", element: <Grl019 /> },
+      { path: "*", element: <NotFound /> },
+    ],
+  },
 ]);
 
 const App = () => (
