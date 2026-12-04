@@ -62,11 +62,11 @@ function assertColumns(headers: string[], required: string[], fileLabel: string,
   }
 }
 
-export async function readXlsx(file: File, options: ReadXlsxOptions): Promise<RawRow[]> {
+export async function readValidatedXlsxSheet(file: File, options: ReadXlsxOptions, readOptions?: XLSX.ParsingOptions) {
   assertExcelExtension(file, options.fileLabel);
 
   const buf = await file.arrayBuffer();
-  const wb = XLSX.read(buf, { type: "array" });
+  const wb = XLSX.read(buf, { ...readOptions, type: "array" });
   const sheetName = wb.SheetNames[0];
   const ws = sheetName ? wb.Sheets[sheetName] : undefined;
   if (!ws) throw new Error(`${options.fileLabel}: planilha vazia ou sem abas.`);
@@ -74,7 +74,12 @@ export async function readXlsx(file: File, options: ReadXlsxOptions): Promise<Ra
   const headers = getHeaderValues(ws, options.headerRow);
   assertColumns(headers, options.requiredColumns, options.fileLabel, sheetName, options.headerRow);
 
-  const rows = XLSX.utils.sheet_to_json<RawRow>(ws, {
+  return { workbook: wb, sheet: ws, sheetName };
+}
+
+export async function readXlsx(file: File, options: ReadXlsxOptions): Promise<RawRow[]> {
+  const { sheet, sheetName } = await readValidatedXlsxSheet(file, options);
+  const rows = XLSX.utils.sheet_to_json<RawRow>(sheet, {
     defval: "",
     raw: true,
     // A V1 usa linha de cabeçalho fixa por layout (PRD-02/03), sem detecção automática.

@@ -71,10 +71,13 @@ it("abre os módulos pela Central e protege os dados temporários ao sair", asyn
     GRL019_LAYOUT.requiredColumns,
     ["13", "Atendido", "1", "Agricultor teste", "", "JM", "US$", "RECEBIMENTO", 500, "20", "1 - Trading teste", 0],
   ]);
-  fireEvent.change(screen.getByLabelText(/Importar GRL019 original/), {
+  fireEvent.click(screen.getByRole("button", { name: "Importar GRL019" }));
+  fireEvent.change(screen.getByLabelText("Selecionar arquivo GRL019"), {
     target: { files: [report] },
   });
-  const ptax = await screen.findByLabelText("PTAX negociada (USD)");
+  fireEvent.click(screen.getByRole("button", { name: /^Importar$/ }));
+  await screen.findByText("recebimentos.xlsx");
+  const ptax = screen.getByLabelText("PTAX negociada (USD)");
   fireEvent.change(ptax, { target: { value: "5,10" } });
   expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
   returnToCenter();

@@ -3,6 +3,7 @@ import { getCol, RawRow } from "@/lib/parseXlsx";
 export type Moeda = "BRL" | "USD";
 
 export interface Grl019Contrato {
+  original: RawRow;
   contrato: string;
   status: string;
   codClifor: string;
@@ -71,6 +72,7 @@ export function parseGrl019(rows: RawRow[]): Grl019Import {
     }
     const trading = str(getCol(r, ["CLIFOR CONTR. VINCULADO"]));
     contratos.push({
+      original: r,
       contrato,
       status: str(getCol(r, ["STATUS CONTRATO"])),
       codClifor: str(getCol(r, ["COD.CLIFOR"])),

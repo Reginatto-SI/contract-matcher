@@ -42,17 +42,22 @@ export interface CandidatoFiltros {
 
 const norm = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
+export function candidateSearch(query: string) {
+  const q = norm(query.trim());
+  const qDigits = query.replace(/\D/g, "");
+  return (c: Grl019Contrato) => {
+    if (!q) return true;
+    const hay = norm([c.agricultor, c.contrato, c.contratoVinculado, c.trading ?? "", c.codClifor, c.cpfCnpj].join(" "));
+    return hay.includes(q) || (qDigits.length >= 3 && c.cpfCnpj.replace(/\D/g, "").includes(qDigits));
+  };
+}
+
 export function buildCandidatos(contratos: Grl019Contrato[], f: CandidatoFiltros): Candidato[] {
-  const q = norm(f.busca.trim());
-  const qDigits = f.busca.replace(/\D/g, "");
+  const matchesSearch = candidateSearch(f.busca);
   const list = contratos
     // Com trading selecionada, contratos de outra trading (ou sem vínculo) nunca são candidatos.
     .filter((c) => f.trading === null || c.trading === f.trading)
-    .filter((c) => {
-      if (!q) return true;
-      const hay = norm([c.agricultor, c.contrato, c.contratoVinculado, c.trading ?? "", c.codClifor, c.cpfCnpj].join(" "));
-      return hay.includes(q) || (qDigits.length >= 3 && c.cpfCnpj.replace(/\D/g, "").includes(qDigits));
-    })
+    .filter(matchesSearch)
     .map<Candidato>((c) => {
       const comparavelCents = valorComparavelCents(c, f.ptax);
       const diferencaCents =

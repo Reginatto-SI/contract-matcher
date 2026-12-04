@@ -105,6 +105,14 @@ Uma tela desktop-first no padrão visual existente, com navegação independente
 - Permitir ordenar/paginar o conjunto filtrado completo, manter seleções entre páginas e mostrar resumo de valores selecionados mesmo fora do filtro atual.
 - Estados vazio, carregando, erro de layout, sem candidatos e vínculo ausente. Ações de confirmar, consultar histórico, nova referência, limpar rascunho com confirmação e exportar Excel. Nova referência ou limpeza de rascunho não apaga conciliações persistidas. Correções de registros confirmados exigem rastreabilidade e regra de estorno/retificação a detalhar.
 
+### Fase 1.2 — personalização homologada da tabela
+
+- A importação usa a primeira aba, com cabeçalhos na linha 7. O modal mantém a análise anterior até concluir uma nova importação válida. Os quatro KPIs refletem os filtros sobre os candidatos de recebimento e exibem um traço antes da importação.
+- Cada candidato mantém em memória os valores e os cabeçalhos originais do Maxicon, incluindo colunas adicionais à amostra de 58 campos. A pesquisa global e o painel de detalhes incluem campos ocultos. As colunas calculadas são identificadas como dados do sistema.
+- A visão padrão exibe SITUAÇÃO DA ANÁLISE (sistema), CONTRATO, NOME/RAZÃO SOCIAL, CLIFOR CONTR. VINCULADO, CONTRATO VINCULADO, MOEDA, VALOR NEGOCIAÇÃO, VALOR CONVERTIDO (sistema) e DIFERENÇA (sistema). O usuário pode buscar colunas, exibir ou ocultar, reordenar, fixar à esquerda e restaurar o padrão. A tabela aplica a ordenação ao conjunto filtrado antes de paginar. A ordem inicial continua seguindo a proximidade da referência quando informada.
+- O navegador guarda somente os identificadores de coluna, a ordem, a visibilidade e a fixação. Relatórios com colunas diferentes reaproveitam as preferências compatíveis. Arquivos, valores, filtros e dados pessoais ficam em memória.
+- A personalização se aplica à apresentação e à pesquisa. AJ, PTAX e as regras de vínculo comercial conservam o mapeamento fixo homologado.
+
 ## 7. Exportação
 
 Proposta: Excel com resumo por agricultor e detalhamento por contrato/conciliação. Colunas candidatas: cooperativa, agricultor, contrato MX, trading, contrato vinculado, produto, safra, moeda, valores originais, taxa aplicada quando pertinente, parcela conciliada BRL, situação e observações. Agrupamento final depende de validação operacional. Exportar valor bruto conciliado, sem deduções ou cálculo de líquido a pagar. Incluir PTAX efetivamente aplicada e valor na moeda contratual para USD. Não incluir data/documento bancário fictícios nem anexar a foto. Não apresentar valores a pagar como definitivos se regras de repasse não estiverem homologadas. Exportar somente itens explicitamente confirmados; pendências, se exportadas para análise, devem ficar separadas e identificadas. Usar dados fictícios em exemplos públicos.
