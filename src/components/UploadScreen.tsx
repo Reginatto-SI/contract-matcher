@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { Upload, FileSpreadsheet, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { AppVersionLabel } from "@/components/AppVersionLabel";
@@ -160,7 +161,10 @@ export const UploadScreen = ({ onSubmit, loading, error }: Props) => {
             </p>
           </div>
           {/* Botão no header para orientar o usuário antes da importação do relatório base GRL053. */}
-          <div className="shrink-0">
+          <div className="flex shrink-0 gap-2">
+            <Button variant="outline" size="sm" asChild>
+              <Link to="/grl019">Conciliação GRL019</Link>
+            </Button>
             <Grl053FiltersDialog />
           </div>
         </div>
