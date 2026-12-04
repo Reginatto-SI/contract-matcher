@@ -26,12 +26,16 @@ Deno.serve(async (req) => {
     const { password } = await req.json().catch(() => ({ password: "" }));
     if (typeof password !== "string" || !(await matches(password, expected))) return json({ ok: false }, 401);
 
-    const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
-    const { error } = await admin.auth.admin.createUser({ email: TEAM_EMAIL, password: expected, email_confirm: true });
+    // Senha interna da conta compartilhada: derivada, longa e nunca exposta.
+    const accountPassword = Array.from(await digest(`jm-grl019-team:${expected}`), (b) => b.toString(16).padStart(2, "0")).join("");
+    const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
+      { auth: { persistSession: false, autoRefreshToken: false } });
+    const { error } = await admin.auth.admin.createUser({ email: TEAM_EMAIL, password: accountPassword, email_confirm: true });
     if (error && !/already|registered|exists/i.test(error.message)) throw error;
 
-    const anon = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!);
-    const { data, error: signError } = await anon.auth.signInWithPassword({ email: TEAM_EMAIL, password: expected });
+    const signer = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
+      { auth: { persistSession: false, autoRefreshToken: false } });
+    const { data, error: signError } = await signer.auth.signInWithPassword({ email: TEAM_EMAIL, password: accountPassword });
     if (signError || !data.session) throw signError ?? new Error("no session");
     return json({ ok: true, access_token: data.session.access_token, refresh_token: data.session.refresh_token });
   } catch (e) {
