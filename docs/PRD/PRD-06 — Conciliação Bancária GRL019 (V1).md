@@ -18,7 +18,10 @@ O novo módulo substituirá a edição manual da planilha por conferência assis
 - Informar somente o valor recebido de referência em BRL para a pesquisa. Não criar lançamento bancário nem exigir banco, conta, documento ou data bancária.
 - Usar a trading/cliente comercial vinculada ao agricultor como filtro prioritário, em conjunto com contrato vinculado e valor. Oferecer seleção de empresa a partir do próprio GRL019, sem cadastro manual.
 - Exibir candidatos, permitir pesquisa, seleção manual, conciliação parcial/integral e distribuição entre contratos; confirmação explícita pelo usuário.
-- Permitir trabalhar sucessivos valores de referência (inclusive de diferentes tradings numa mesma foto), mantendo as seleções confirmadas na sessão.
+- Permitir trabalhar sucessivos valores de referência (inclusive de diferentes tradings numa mesma foto), mantendo as seleções confirmadas na sessão e recuperando as conciliações confirmadas de dias anteriores.
+- Valor financeiro de referência homologado: coluna AJ (VALOR NEGOCIAÇÃO), na moeda da coluna V. AU permanece informativa. Não calcular fretes, descontos, tributos, taxas administrativas ou outras deduções na V1.
+- Contratos em USD: PTAX negociada no fechamento/data do pagamento, informada livremente pelo usuário. A PTAX de R$ 4,00 usada internamente no Maxicon não é a taxa de liquidação e não deve ser aplicada na conciliação.
+- Persistência homologada no Lovable Cloud exclusivamente para o módulo GRL019, com histórico de conciliações e parcelas. GRL053 permanece em memória.
 - Exportar Excel consolidado, resumido, dos itens confirmados para o financeiro. A foto original é encaminhada separadamente pelo usuário.
 - Fora da V1: cadastro de extratos/contas bancárias, OCR, IA, integração bancária/WhatsApp/Maxicon, execução de pagamentos e módulo completo de contas a pagar/receber.
 
@@ -57,13 +60,13 @@ Amostra original: aba Plan1, cabeçalho na linha 7, 58 colunas. A planilha traba
 | AD | SALDO À RECEBER | Não tratar como saldo monetário sem homologação |
 | AE | SALDO À FIXAR FINANC | Semântica a validar |
 | AI | PREÇO UNIT. S/ICMS | Preço |
-| AJ | VALOR NEGOCIAÇÃO | Valor negociado, não necessariamente devido |
+| AJ | VALOR NEGOCIAÇÃO | Referência financeira homologada, na moeda de V |
 | AK | TP FRETE | Condição de frete |
 | AM | OBSERVAÇÃO ADICIONAL | Informação complementar |
 | AN | PESO PAGAMENTO | Peso de pagamento |
 | AS | CONTRATO VINCULADO | Vínculo MX |
 | AT | CLIFOR CONTR. VINCULADO | Trading/cliente vinculado |
-| AU | VALOR CONTR. VINCULADO | Valor vinculado, não necessariamente devido |
+| AU | VALOR CONTR. VINCULADO | Valor vinculado informativo; não substitui AJ |
 
 ### 4.1. Vínculo comercial e filtro prioritário
 
@@ -79,46 +82,51 @@ CONTRATO CLIENTE, PTAX e REAIS não têm equivalência direta integral comprovad
 
 ## 5. Pesquisa assistida e conciliação
 
-- Comparação determinística: dentro dos filtros aplicados, destacar valores exatos e ordenar candidatos pela diferença absoluta em BRL. Mostrar valor de origem, moeda e diferença. Campo financeiro de referência e eventual tolerância ainda dependem de homologação. Nunca confirmar automaticamente.
+- Comparação determinística: dentro dos filtros aplicados, destacar valores exatos e ordenar candidatos pela diferença absoluta em BRL. Mostrar valor de origem, moeda e diferença. Referência homologada: AJ (VALOR NEGOCIAÇÃO); eventual tolerância ainda depende de homologação. Nunca confirmar automaticamente.
 - Exemplo fictício: Cargill selecionada, referência R$ 2.550,00. Um contrato Cargill de R$ 2.550,00 tem diferença zero; outro de R$ 2.548,75 tem diferença R$ 1,25. Um contrato FS de R$ 2.550,00 não é candidato quando Cargill está selecionada.
 - Filtros e pesquisa manual disponíveis mesmo sem candidato exato. Não ocultar pagamentos parciais, contratos sem valor comparável ou vínculos incompletos; sinalizá-los para revisão.
-- Contratos em moeda estrangeira: comparar em BRL somente com taxa válida e explicitamente informada/validada. Câmbio efetivo calculado do recebimento não equivale necessariamente à PTAX nem prova quitação.
+- Contratos em BRL: valor esperado = AJ. Contratos em USD: valor esperado em BRL = AJ em USD × PTAX negociada informada pelo usuário. Na amostra original, AJ já contém o valor na moeda V; não dividir AJ por 4,00 nem converter duas vezes. Não assumir a taxa interna do Maxicon como taxa válida; exigir taxa positiva, com precisão suficiente para preservar o fechamento, editável antes de confirmar. Sem taxa, manter contrato pesquisável, mas não classificá-lo por diferença monetária em BRL. Câmbio efetivo calculado do recebimento não equivale necessariamente à PTAX nem prova quitação.
+- Proposta técnica para parcelas em USD: armazenar por alocação o valor recebido em BRL, PTAX aplicada e equivalente em USD (BRL ÷ PTAX); acumular parcelas na moeda contratual e comparar com AJ. Calcular saldo em USD sem reprecificar parcelas históricas; converter saldo pela taxa atual somente para nova conferência. Validar precisão, arredondamentos e tolerância residual com o operacional antes de fechar o motor.
 - Uma referência pode ser distribuída entre vários contratos; um contrato pode receber diversas parcelas. Não confundir entrega física ou status Atendido com quitação.
-- Separar valor negociado, valor vinculado, valor devido (quando conhecido), valor conciliado, saldo e valor líquido de repasse. Não presumir que todo recebimento seja repassado integralmente.
+- Separar valor negociado (AJ), valor vinculado (AU, informativo), valor conciliado e saldo na moeda contratual. Fretes, descontos, tributos e taxas administrativas ficam fora do cálculo desta versão; exportar o valor bruto conciliado, sem qualificá-lo como líquido a pagar ou pagamento executado.
 - Valores BRL em centavos ou decimal exato. Bloquear alocação negativa, duplicação da mesma alocação e distribuição acima da referência. Mostrar total selecionado, diferença e saldo não distribuído. A regra de confirmação de referência incompleta deve ser homologada; não exportar pendências como valores liberados.
 - Permitir corrigir/desfazer antes da exportação. Estados propostos: não conciliado, parcial, integral (somente com base devida conhecida), divergência/pendência. A confirmação é da análise, não da liquidação bancária nem da execução de pagamento.
-- Não prometer detecção de TED duplicada entre sessões: sem identificador do lançamento e histórico não é possível garantir essa proteção. Não introduzir cadastro de extrato para resolver esse limite na V1.
+- Persistir referências internas e alocações confirmadas, com identificadores próprios e proteção contra gravação repetida da mesma operação. Não prometer detecção de TED duplicada entre sessões: sem identificador bancário não é possível garantir que dois valores iguais correspondam ao mesmo depósito. Não introduzir cadastro de extrato para resolver esse limite na V1.
 
 ## 6. Tela operacional proposta
 
 Uma tela desktop-first no padrão visual existente, com navegação independente de GRL053, importação, filtros compactos, KPIs, tabela paginada, seleção por checkbox, painel de detalhes e exportação. Não redesenhar o módulo existente.
 
-- Entrada de valor de referência em BRL e seletor pesquisável Trading / Cliente, ambos de acesso rápido.
+- Entrada de valor de referência em BRL e seletor pesquisável Trading / Cliente, ambos de acesso rápido. Campo PTAX negociada livre para a conferência de USD; permitir taxa específica por alocação quando necessário, sem alterar taxas já confirmadas.
 - Busca por agricultor, código/CPF/CNPJ, contrato MX, contrato vinculado, trading; demais filtros por safra, produto, moeda, datas do ERP, status e faixa de valor.
 - Grid: seleção, situação, agricultor, contrato MX, trading vinculada, contrato vinculado, moeda, valor negociado/vinculado, valor comparável quando conhecido, diferença e valor atribuído. Dados auxiliares no drawer.
 - KPIs: referência ativa, valor distribuído, diferença restante, número de contratos selecionados/confirmados e pendências. Distinguir totais da referência e totais da sessão; KPIs de resultados refletem os filtros sem alterar a referência ativa.
 - Permitir ordenar/paginar o conjunto filtrado completo, manter seleções entre páginas e mostrar resumo de valores selecionados mesmo fora do filtro atual.
-- Estados vazio, carregando, erro de layout, sem candidatos e vínculo ausente. Ações de confirmar, desfazer, nova referência, limpar sessão com confirmação e exportar Excel. Nova referência não limpa conciliações anteriores.
+- Estados vazio, carregando, erro de layout, sem candidatos e vínculo ausente. Ações de confirmar, consultar histórico, nova referência, limpar rascunho com confirmação e exportar Excel. Nova referência ou limpeza de rascunho não apaga conciliações persistidas. Correções de registros confirmados exigem rastreabilidade e regra de estorno/retificação a detalhar.
 
 ## 7. Exportação
 
-Proposta: Excel com resumo por agricultor e detalhamento por contrato/conciliação. Colunas candidatas: cooperativa, agricultor, contrato MX, trading, contrato vinculado, produto, safra, moeda, valores originais, taxa aplicada quando pertinente, parcela conciliada BRL, situação e observações. Agrupamento final e valor líquido de repasse dependem de validação operacional. Não incluir data/documento bancário fictícios nem anexar a foto. Não apresentar valores a pagar como definitivos se regras de repasse não estiverem homologadas. Exportar somente itens explicitamente confirmados; pendências, se exportadas para análise, devem ficar separadas e identificadas. Usar dados fictícios em exemplos públicos.
+Proposta: Excel com resumo por agricultor e detalhamento por contrato/conciliação. Colunas candidatas: cooperativa, agricultor, contrato MX, trading, contrato vinculado, produto, safra, moeda, valores originais, taxa aplicada quando pertinente, parcela conciliada BRL, situação e observações. Agrupamento final depende de validação operacional. Exportar valor bruto conciliado, sem deduções ou cálculo de líquido a pagar. Incluir PTAX efetivamente aplicada e valor na moeda contratual para USD. Não incluir data/documento bancário fictícios nem anexar a foto. Não apresentar valores a pagar como definitivos se regras de repasse não estiverem homologadas. Exportar somente itens explicitamente confirmados; pendências, se exportadas para análise, devem ficar separadas e identificadas. Usar dados fictícios em exemplos públicos.
 
 ## 8. Persistência e limites
 
-A arquitetura atual do GRL053 é em memória; preservá-la. O novo módulo deve funcionar em sessão independente. Persistência entre dias ainda é decisão em aberto: avaliar arquivo de sessão exportável/restaurável ou armazenamento com autenticação e controle de acesso se necessário. Não criar banco, login ou migrations sem decisão específica. Sem histórico, não é possível garantir saldo acumulado de parcelas anteriores ou evitar repetição entre sessões. Não inferir saldo financeiro do GRL019. Reimportação não deve apagar silenciosamente conciliações; regra de atualização e identidade precisa ser definida antes de implementar.
+A arquitetura atual do GRL053 é em memória; preservá-la. O novo módulo GRL019 terá persistência no Lovable Cloud, conforme decisão de 04/12/2026, para recuperar conciliações e parcelas de dias anteriores. Não cadastrar extratos, bancos ou comprovantes. A persistência é de contratos importados, referências internas de análise e alocações confirmadas, não de lançamentos bancários.
+
+Modelo conceitual proposto (não constitui schema homologado): contratos GRL019 identificados por cooperativa e chave MX validada; referências de conciliação com valor BRL, contexto de trading e identificador interno; alocações vinculando referência e contrato, com moeda, valor BRL, valor na moeda contratual, PTAX usada, data/hora de registro, autoria e situação. Preservar snapshot dos valores utilizados na confirmação. Histórico deve sobreviver a recarga, logout, mudança de módulo e reimportação. Reimportar dados atualizados sem apagar histórico nem reprecificar parcelas confirmadas; divergências de identidade e mudança de AJ exigem revisão explícita. Não presumir saldos de pagamentos anteriores à implantação; definir saldo inicial. Proteger gravações concorrentes e duplicação de uma mesma alocação por transação/idempotência.
+
+Para dados reais, exigir autenticação, autorização, isolamento por cooperativa, RLS e trilha de autoria no módulo persistente; o desenho de acesso ainda precisa ser homologado. Não introduzir cadastro bancário, não persistir dados do GRL053, não publicar dados sensíveis. A autorização de arquitetura não constitui autorização para aplicar migrations ou acionar o Lovable nesta etapa documental.
 
 ## 9. Questões pendentes de homologação
 
-1. Qual campo/cálculo é a referência financeira correta: VALOR NEGOCIAÇÃO, VALOR CONTR. VINCULADO, valor por peso entregue ou outro?
-2. Existem descontos de frete, tributos, taxa administrativa ou outras retenções para repasse?
-3. Como são tratadas moedas, câmbio informado e PTAX? Qual taxa permite comparar valores e definir integralidade?
-4. Qual origem do contrato comercial externo e quais filtros do Maxicon geram o GRL019 adequado?
-5. Confirmar cardinalidade dos vínculos, modalidades, códigos e comportamento com registros de várias cooperativas/filiais.
-6. Como recuperar parcelas anteriores, saldos iniciais, conciliações entre dias e atualizações do GRL019? Decidir persistência.
-7. Confirmar tratamento de diferença residual, tolerância e pagamentos parciais.
-8. Validar layout final do Excel com o financeiro e distinguir valor recebido de valor efetivamente autorizado para repasse.
-9. Confirmar se existe demonstrativo comercial adicional além da foto e se será utilizado sem cadastro de extrato.
+1. Qual origem do contrato comercial externo e quais filtros do Maxicon geram o GRL019 adequado?
+2. Confirmar cardinalidade dos vínculos, modalidades, códigos e comportamento com registros de várias cooperativas/filiais.
+3. Definir saldo inicial de contratos com pagamentos anteriores à implantação, atualização por reimportação e identidade de contrato.
+4. Homologar arredondamento, diferença residual, tolerância e cálculo de saldo de parcelas em USD com taxas distintas.
+5. Validar layout final do Excel com o financeiro e distinguir valor bruto conciliado de valor efetivamente autorizado para repasse, sem calcular deduções na V1.
+6. Confirmar se existe demonstrativo comercial adicional além da foto e se será utilizado sem cadastro de extrato.
+7. Definir acesso ao módulo persistente, perfis e isolamento por cooperativa, retificação/estorno e controle de exportação.
+
+Decisões encerradas em 04/12/2026: AJ como referência; não calcular fretes/descontos/taxas; PTAX negociada livre no fechamento/pagamento, sem usar a taxa interna de 4,00; persistência no Lovable Cloud.
 
 ## 10. Critérios de aceite preliminares
 
@@ -126,7 +134,8 @@ A arquitetura atual do GRL053 é em memória; preservá-la. O novo módulo deve 
 - Selecionar trading importada e digitar apenas valor de referência; mostrar candidatos daquela trading, incluindo valor exato e diferença.
 - Contrato de outra trading com valor idêntico não aparece como candidato no filtro ativo.
 - Permitir seleção e distribuição integral/parcial, inclusive várias referências e vários contratos na mesma sessão.
-- Não somar moedas sem conversão válida, não extrapolar referência, não confirmar automaticamente, não perder confirmações silenciosamente.
+- Usar AJ como referência; para BRL usar AJ diretamente, para USD multiplicar AJ pela PTAX informada; jamais aplicar automaticamente 4,00, nem calcular deduções. Não somar moedas sem conversão válida, não extrapolar referência, não confirmar automaticamente.
+- Recuperar histórico confirmado após recarga e em dias posteriores, preservar taxa histórica e valores confirmados na reimportação, impedir gravação repetida da mesma confirmação e proteger dados de acesso indevido.
 - Exportar itens confirmados com identificação de agricultor/trading/contrato, valores e totais coerentes, sem extrato ou anexo obrigatório.
 - Testes proporcionais com fixtures sintéticas: mesmo valor em tradings distintas, vínculo ausente/ambíguo, moedas distintas, parcial, múltiplos contratos, múltiplas referências, limites de centavos, exportação e regressão GRL053.
 
