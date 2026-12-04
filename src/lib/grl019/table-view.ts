@@ -1,7 +1,7 @@
 import { formatBalance, formatCents, formatPtax, PTAX_SCALE, USD_UNITS_PER_CENT } from "./money";
 import { toCents } from "./parse";
 import type { Candidato } from "./reconcile";
-import type { ContractAccount, DraftAllocation } from "./session";
+import type { ContractAccount, DraftAllocation, selectionIssue } from "./session";
 import type { ReportColumn } from "./report";
 
 export interface SessionCandidate extends Candidato {
@@ -9,7 +9,7 @@ export interface SessionCandidate extends Candidato {
   account: ContractAccount;
   draft?: DraftAllocation;
   ptaxMicros: number | null;
-  selectionIssue: string | null;
+  selectionIssue: ReturnType<typeof selectionIssue>;
 }
 
 type SystemColumn = {
@@ -31,8 +31,9 @@ export const systemColumns: SystemColumn[] = [
     if (row.account.paid > 0 && row.account.balance === 0) return "Integral no módulo";
     if (row.account.issue?.startsWith("Trading ambígua")) return "Trading ambígua";
     if (row.account.issue?.startsWith("Trading ausente")) return "Trading ausente";
+    if (row.account.issue?.startsWith("Cooperativa ambígua")) return "Cooperativa ambígua";
     if (row.account.issue) return "Bloqueado";
-    if (row.selectionIssue) return "Outra trading";
+    if (row.selectionIssue) return row.selectionIssue.label;
     if (row.account.paid > 0 && !row.exato) return "Parcial no módulo";
     return row.exato ? "Valor exato" : row.alertas.length ? "Revisar" : "Candidato";
   } },

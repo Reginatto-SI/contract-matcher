@@ -289,3 +289,36 @@ it("mantém o contexto da primeira trading durante a pesquisa e libera ao limpar
   fireEvent.click(screen.getByRole("button", { name: "Confirmar conciliação" }));
   expect(checkbox("101")).toBeEnabled();
 }, 15_000);
+
+it("restringe a seleção à primeira cooperativa dentro da mesma trading e libera nas próximas operações", async () => {
+  renderModule();
+  const first = [...contract(101, 30), "004"];
+  const alias = [...contract(102, 10), 4];
+  alias[5] = "Cooperativa Renomeada";
+  const other = [...contract(103, 20), 5];
+  other[5] = "Cooperativa B";
+  const codedHeaders = [...headers.slice(0, 16), "COD.EMPRESA"];
+  submitImport(openImport(), spreadsheet("cooperativas.xlsx", codedHeaders, [first, alias, other]));
+  await screen.findByRole("heading", { name: "cooperativas.xlsx" });
+
+  const checkbox = (id: number) => screen.getByRole("checkbox", { name: new RegExp(`^Selecionar contrato ${id} `) });
+  const search = screen.getByLabelText("Pesquisa global");
+  fireEvent.click(checkbox(101));
+  expect(checkbox(102)).toBeEnabled();
+  expect(checkbox(103)).toBeDisabled();
+
+  fireEvent.change(search, { target: { value: "Cooperativa B" } });
+  expect(checkbox(103)).toBeDisabled();
+  expect(screen.getByText("Outra cooperativa")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Limpar seleção" }));
+  expect(checkbox(103)).toBeEnabled();
+
+  fireEvent.change(search, { target: { value: "" } });
+  fireEvent.change(screen.getByLabelText("Valor recebido (R$)"), { target: { value: "40,00" } });
+  fireEvent.click(checkbox(101));
+  fireEvent.click(checkbox(102));
+  expect(checkbox(103)).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Confirmar conciliação" }));
+  expect(screen.getByRole("button", { name: "Histórico da sessão (1)" })).toBeVisible();
+  expect(checkbox(103)).toBeEnabled();
+}, 15_000);

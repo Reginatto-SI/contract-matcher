@@ -109,7 +109,7 @@ export function ContractsTable({
           <TableBody>
             {pageRows.map((row) => {
               const selected = !!row.draft;
-              const block = row.account.issue ?? row.selectionIssue;
+              const block = row.account.issue ?? row.selectionIssue?.message;
               const description = `${row.contrato.contrato} · ${row.contrato.empresa}`;
               const highlight = selected ? "bg-primary-soft" : row.exato ? "bg-success-soft" : "";
               return (

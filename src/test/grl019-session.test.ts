@@ -174,3 +174,30 @@ it("sinaliza mudança de agricultor, moeda, AJ, AS e AT na reimportação", () =
     snapshot: null, balance: null, issue: expect.stringMatching(/identificação, moeda, valor AJ, vínculo comercial/),
   });
 });
+
+it("exige a mesma cooperativa na distribuição, mesmo quando a trading é a mesma", () => {
+  const first = contract("1", 100, "R$", "Cooperativa A", { code: "004" });
+  const renamed = contract("2", 50, "R$", "Cooperativa Renomeada", { code: 4 });
+  const other = contract("3", 50, "R$", "Cooperativa A", { code: 5 });
+  const byName = contract("4", 50, "R$", " cooperativa   renomeada ");
+  const ambiguous = contract("5", 50, "R$", "Cooperativa A");
+  const accounts = makeAccounts([first, renamed, other, byName, ambiguous], []);
+  const reconcileWith = (second: Grl019Contrato) =>
+    distribute(new Map([[first, null], [second, null]]), accounts, new Map(), 15000);
+
+  expect(reconcileWith(other)).toMatchObject({
+    canConfirm: false, differenceCents: 0, issue: expect.stringMatching(/outra cooperativa/),
+  });
+  expect(reconcileWith(renamed).canConfirm).toBe(true);
+  expect(reconcileWith(byName).canConfirm).toBe(true);
+  expect(reconcileWith(ambiguous).issue).toMatch(/Cooperativa ambígua/);
+
+  const fallbackA = contract("6", 100, "R$", "Cooperativa sem código");
+  const fallbackB = contract("7", 50, "R$", " Outra cooperativa ");
+  const fallbackAlias = contract("8", 50, "R$", "  cooperativa  sem  código ");
+  const uncoded = makeAccounts([fallbackA, fallbackB, fallbackAlias], []);
+  const fallbackWith = (second: Grl019Contrato) =>
+    distribute(new Map([[fallbackA, null], [second, null]]), uncoded, new Map(), 15000);
+  expect(fallbackWith(fallbackB).issue).toMatch(/outra cooperativa/);
+  expect(fallbackWith(fallbackAlias).canConfirm).toBe(true);
+});

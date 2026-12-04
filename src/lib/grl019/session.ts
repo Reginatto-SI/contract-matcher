@@ -33,6 +33,7 @@ export interface Reconciliation {
 }
 
 export interface ContractAccount {
+  companyKey: string | null;
   snapshot: ContractSnapshot | null;
   balance: number | null;
   paid: number;
@@ -124,6 +125,18 @@ export function makeAccounts(contracts: Grl019Contrato[], history: Reconciliatio
       });
     }
   }
+  const companyCodesByName = new Map<string, Set<string>>();
+  function rememberCompany(name: string, code: string) {
+    if (!name || !code) return;
+    const codes = companyCodesByName.get(name) ?? new Set<string>();
+    codes.add(code);
+    companyCodesByName.set(name, codes);
+  }
+  for (const { name, code } of scopes) rememberCompany(name, code);
+  for (const entry of ledger.values()) {
+    for (const name of entry.names) rememberCompany(name, entry.code);
+  }
+
   const historical = byContractNumber(ledger.values(), ({ snapshot }) => normalizeCode(snapshot.contract));
   const criticalHeaders = ["CONTRATO", "COD.EMPRESA", "EMPRESA", "MOEDA", "VALOR NEGOCIAÇÃO", "CONTRATO VINCULADO"];
   const duplicates = (header: string) => columns.filter(({ label }) => normalizeId(label) === header).length > 1;
@@ -159,7 +172,7 @@ export function makeAccounts(contracts: Grl019Contrato[], history: Reconciliatio
     else if (units === null || units <= 0 || !Number.isSafeInteger(units)) issue = "Valor de negociação inválido para conciliação.";
 
     if (issue) {
-      accounts.set(contract, { snapshot: null, balance: null, paid: 0, issue });
+      accounts.set(contract, { companyKey: null, snapshot: null, balance: null, paid: 0, issue });
       continue;
     }
 
@@ -172,7 +185,7 @@ export function makeAccounts(contracts: Grl019Contrato[], history: Reconciliatio
     const divergences = previous ? contractDivergences(scope, previous.snapshot) : [];
     if (divergences.length) {
       accounts.set(contract, {
-        snapshot: null, balance: null, paid: 0,
+        companyKey: null, snapshot: null, balance: null, paid: 0,
         issue: `O relatório diverge do contrato já conciliado nesta sessão: ${divergences.join(", ")}.`,
       });
       continue;
@@ -180,8 +193,12 @@ export function makeAccounts(contracts: Grl019Contrato[], history: Reconciliatio
 
     const paid = previous?.units ?? 0;
     const balance = units - paid;
-    issue = tradingIssue(contract, null) ?? (balance === 0 ? "Saldo no módulo já conciliado integralmente." : null);
-    accounts.set(contract, { snapshot, balance, paid, issue });
+    const namedCodes = companyCodesByName.get(name);
+    const resolvedCode = snapshot.companyCode || (namedCodes?.size === 1 ? namedCodes.values().next().value : "");
+    const companyKey = resolvedCode ? `code:${resolvedCode}` : namedCodes?.size > 1 ? null : `name:${name}`;
+    issue = tradingIssue(contract, null) ?? (balance === 0 ? "Saldo no módulo já conciliado integralmente."
+      : companyKey === null ? "Cooperativa ambígua: o nome corresponde a mais de um código." : null);
+    accounts.set(contract, { companyKey, snapshot, balance, paid, issue });
   }
   return accounts;
 }
@@ -192,14 +209,29 @@ export function availableBalanceCents(account: ContractAccount | undefined, rate
 }
 
 type Selection = ReadonlyMap<Grl019Contrato, string | null>;
+type Accounts = ReadonlyMap<Grl019Contrato, ContractAccount>;
+
+export function selectionContext(first: Grl019Contrato | undefined, accounts: Accounts) {
+  return first ? { payer: first.trading, companyKey: accounts.get(first)?.companyKey ?? null } : null;
+}
+
+export function selectionIssue(contract: Grl019Contrato, account: ContractAccount | undefined,
+  context: ReturnType<typeof selectionContext>) {
+  const trading = tradingIssue(contract, context?.payer ?? null);
+  if (trading) return { label: "Outra trading", message: trading };
+  if (context && (!context.companyKey || account?.companyKey !== context.companyKey)) {
+    return { label: "Outra cooperativa", message: "O contrato pertence a outra cooperativa." };
+  }
+  return null;
+}
 
 export function distribute(
-  selected: Selection, accounts: ReadonlyMap<Grl019Contrato, ContractAccount>,
+  selected: Selection, accounts: Accounts,
   rates: ReadonlyMap<Grl019Contrato, number | null>, received: number | null,
 ) {
   const drafts = new Map<Grl019Contrato, DraftAllocation>();
   const allocations: Allocation[] = [];
-  const payer = selected.keys().next().value?.trading ?? null;
+  const context = selectionContext(selected.keys().next().value, accounts);
   const manual = new Map<Grl019Contrato, number | null>();
   let available = BigInt(received ?? 0);
   for (const [contract, text] of selected) {
@@ -229,7 +261,7 @@ export function distribute(
       ? cents === maximum ? account.balance : unitsFromBrl(cents, snapshot.currency, rate)
       : null;
 
-    let issue = account?.issue ?? tradingIssue(contract, payer);
+    let issue = account?.issue ?? selectionIssue(contract, account, context)?.message ?? null;
     if (!issue && !snapshot) issue = "Contrato indisponível para conciliação.";
     if (!issue && snapshot.currency === "USD" && rate === null) issue = "Informe uma PTAX válida e positiva.";
     if (!issue && (cents === null || cents <= 0)) issue = "Informe um valor positivo com até duas casas decimais.";
