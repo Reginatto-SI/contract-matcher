@@ -1,29 +1,58 @@
-import { fmtCents, parseDecimalBR, type Candidato } from "./reconcile";
+import { formatBalance, formatCents, formatPtax, PTAX_SCALE, USD_UNITS_PER_CENT } from "./money";
+import { toCents } from "./parse";
+import type { Candidato } from "./reconcile";
+import type { ContractAccount, DraftAllocation, selectionIssue } from "./session";
 import type { ReportColumn } from "./report";
+
+export interface SessionCandidate extends Candidato {
+  rowId: number;
+  account: ContractAccount;
+  draft?: DraftAllocation;
+  ptaxMicros: number | null;
+  selectionIssue: ReturnType<typeof selectionIssue>;
+}
 
 type SystemColumn = {
   id: string;
   label: string;
   monetary?: boolean;
-  value: (row: Candidato) => string | number | null;
+  value: (row: SessionCandidate) => string | number | null;
 };
 
 export type ViewColumn = ReportColumn | SystemColumn;
 export type ColumnPreference = { id: string; visible: boolean; pinned: boolean };
 export type ColumnSort = { id: string; direction: "asc" | "desc" };
 
+export const allocationColumnIds = ["system:allocation", "system:ptax", "system:balance"] as const;
+
 export const systemColumns: SystemColumn[] = [
-  { id: "system:status", label: "SITUAÇÃO DA ANÁLISE", value: (row) => row.exato ? "Valor exato" : row.alertas.length ? "Revisar" : "Candidato" },
-  { id: "system:converted", label: "VALOR CONVERTIDO", monetary: true, value: (row) => row.comparavelCents },
+  { id: "system:status", label: "SITUAÇÃO DA ANÁLISE", value: (row) => {
+    if (row.draft?.balanceAfter != null) return row.draft.balanceAfter === 0 ? "Integral prevista" : "Parcial prevista";
+    if (row.account.paid > 0 && row.account.balance === 0) return "Integral no módulo";
+    if (row.account.issue?.startsWith("Trading ambígua")) return "Trading ambígua";
+    if (row.account.issue?.startsWith("Trading ausente")) return "Trading ausente";
+    if (row.account.issue?.startsWith("Cooperativa ambígua")) return "Cooperativa ambígua";
+    if (row.account.issue) return "Bloqueado";
+    if (row.selectionIssue) return row.selectionIssue.label;
+    if (row.account.paid > 0 && !row.exato) return "Parcial no módulo";
+    return row.exato ? "Valor exato" : row.alertas.length ? "Revisar" : "Candidato";
+  } },
+  { id: "system:converted", label: "SALDO DISPONÍVEL EM BRL", monetary: true, value: (row) => row.comparavelCents },
   { id: "system:difference", label: "DIFERENÇA", monetary: true, value: (row) => row.diferencaCents },
+  { id: "system:allocation", label: "VALOR A CONCILIAR", monetary: true, value: (row) => row.draft?.cents ?? null },
+  { id: "system:ptax", label: "PTAX NEGOCIADA", value: (row) => row.ptaxMicros === null ? null : row.ptaxMicros / PTAX_SCALE },
+  { id: "system:balance", label: "SALDO DO CONTRATO NO MÓDULO", monetary: true, value: (row) =>
+    row.account.balance === null ? null : row.account.balance / (row.contrato.moeda === "USD" ? USD_UNITS_PER_CENT : 1) },
 ];
 
+const originalId = (label: string) => `original:${JSON.stringify([label, 0])}`;
 const defaultIds = [
-  systemColumns[0].id, ...[
-    "CONTRATO", "NOME/RAZÃO SOCIAL", "CLIFOR CONTR. VINCULADO", "CONTRATO VINCULADO", "MOEDA", "VALOR NEGOCIAÇÃO",
-  ].map((label) => `original:${JSON.stringify([label, 0])}`),
-  systemColumns[1].id, systemColumns[2].id,
+  "system:status", originalId("CONTRATO"), originalId("NOME/RAZÃO SOCIAL"), ...allocationColumnIds,
+  ...["CLIFOR CONTR. VINCULADO", "CONTRATO VINCULADO", "MOEDA", "VALOR NEGOCIAÇÃO"].map(originalId),
+  "system:converted", "system:difference",
 ];
+
+const isContractId = (label: string) => /^(CONTRATO|CONTRATO VINCULADO)$/.test(label.trim().replace(/\s+/g, " ").toUpperCase());
 
 export const isOriginal = (column: ViewColumn): column is ReportColumn => "key" in column;
 export const normalizeSearch = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
@@ -94,7 +123,7 @@ function dateValue(value: unknown, date1904: boolean) {
 export function originalText(value: unknown, column: ReportColumn): string {
   if (value == null || value === "") return "";
   if (typeof value === "boolean") return value ? "Sim" : "Não";
-  if (typeof value !== "number") return String(value);
+  if (typeof value !== "number" || isContractId(column.label)) return String(value);
   const date = column.date ? dateValue(value, column.date1904) : null;
   if (date === null) return numberFormat.format(value);
   if (Number.isInteger(value)) return dateFormat.format(date);
@@ -102,19 +131,33 @@ export function originalText(value: unknown, column: ReportColumn): string {
   return dateTimeFormat.format(date) + (milliseconds ? `,${String(milliseconds).padStart(3, "0")}` : "");
 }
 
-export function cellText(row: Candidato, column: ViewColumn): string {
-  if (isOriginal(column)) return originalText(row.contrato.original[column.key], column);
+export function cellText(row: SessionCandidate, column: ViewColumn): string {
+  if (isOriginal(column)) {
+    const raw = row.contrato.original[column.key];
+    const identifier = row.contrato.formattedIds?.[column.key];
+    if (identifier !== undefined) return identifier;
+    if (isMonetary(column) && row.contrato.moeda) {
+      const cents = toCents(raw);
+      if (cents !== null) return formatCents(cents, row.contrato.moeda);
+    }
+    return originalText(raw, column);
+  }
+  if (column.id === "system:ptax") return formatPtax(row.ptaxMicros);
+  if (column.id === "system:balance" && row.account.balance !== null && row.contrato.moeda) {
+    return formatBalance(row.account.balance, row.contrato.moeda);
+  }
   const value = column.value(row);
-  return column.monetary ? fmtCents(value as number | null) : String(value ?? "");
+  return column.monetary ? formatCents(value as number | null) : String(value ?? "");
 }
 
-export function sortCandidates(rows: Candidato[], column: ViewColumn | undefined, direction: ColumnSort["direction"]) {
+export function sortCandidates(rows: SessionCandidate[], column: ViewColumn | undefined, direction: ColumnSort["direction"]) {
   if (!column) return rows;
-  const valueOf = (row: Candidato) => {
+  const valueOf = (row: SessionCandidate) => {
     if (!isOriginal(column)) return column.value(row);
     const value = row.contrato.original[column.key];
+    if (isContractId(column.label) && value != null) return String(row.contrato.formattedIds?.[column.key] ?? value);
     if (column.date) return dateValue(value, column.date1904);
-    if (isMonetary(column) && typeof value === "string") return parseDecimalBR(value) ?? value;
+    if (isMonetary(column)) return toCents(value) ?? value;
     return value;
   };
   return rows.map((row) => ({ row, value: valueOf(row) })).sort((a, b) => {
@@ -132,6 +175,7 @@ export function sortCandidates(rows: Candidato[], column: ViewColumn | undefined
 export function originalSearchText(row: Candidato["contrato"], columns: ReportColumn[]) {
   return normalizeSearch(columns.map((column) => {
     const raw = row.original[column.key];
+    if (row.formattedIds?.[column.key]) return `${raw} ${row.formattedIds[column.key]}`;
     return typeof raw === "number" ? `${raw} ${originalText(raw, column)}` : originalText(raw, column);
   }).join(" "));
 }

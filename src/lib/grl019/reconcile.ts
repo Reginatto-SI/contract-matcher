@@ -1,4 +1,5 @@
-import { Grl019Contrato } from "./parse";
+import type { Grl019Contrato } from "./parse";
+import { brlFromUnits, parsePtaxMicros, PTAX_SCALE, USD_UNITS_PER_CENT } from "./money";
 
 /** Converte texto pt-BR ("2.550,00", "5,4321") em número; null se inválido. */
 export function parseDecimalBR(s: string): number | null {
@@ -10,19 +11,20 @@ export function parseDecimalBR(s: string): number | null {
 
 /** PTAX negociada válida: > 0, até 6 casas. Nunca usa a taxa interna do Maxicon. */
 export function parsePtax(s: string): number | null {
-  const n = parseDecimalBR(s);
-  if (n === null || n <= 0) return null;
-  const dec = s.trim().split(/[.,]/)[1];
-  if (dec && dec.length > 6) return null;
-  return n;
+  const rate = parsePtaxMicros(s);
+  return rate === null ? null : rate / PTAX_SCALE;
 }
 
 /** Valor esperado em centavos de BRL: BRL = AJ; USD = AJ × PTAX informada. */
 export function valorComparavelCents(c: Grl019Contrato, ptax: number | null): number | null {
-  if (c.valorNegociacaoCents === null) return null;
+  if (c.valorNegociacaoCents === null || !c.moeda) return null;
   if (c.moeda === "BRL") return c.valorNegociacaoCents;
   if (ptax === null) return null;
-  return Math.round(c.valorNegociacaoCents * ptax);
+  const units = Math.abs(c.valorNegociacaoCents) * USD_UNITS_PER_CENT;
+  const rate = Math.round(ptax * PTAX_SCALE);
+  if (!Number.isSafeInteger(units) || !Number.isSafeInteger(rate) || rate <= 0) return null;
+  const converted = brlFromUnits(units, "USD", rate);
+  return converted === null ? null : Math.sign(c.valorNegociacaoCents) * converted;
 }
 
 export interface Candidato {
@@ -38,6 +40,8 @@ export interface CandidatoFiltros {
   referenciaCents: number | null;
   ptax: number | null;
   busca: string;
+  ptaxFor?: (contract: Grl019Contrato) => number | null;
+  balanceFor?: (contract: Grl019Contrato) => number | null;
 }
 
 const norm = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -59,13 +63,16 @@ export function buildCandidatos(contratos: Grl019Contrato[], f: CandidatoFiltros
     .filter((c) => f.trading === null || c.trading === f.trading)
     .filter(matchesSearch)
     .map<Candidato>((c) => {
-      const comparavelCents = valorComparavelCents(c, f.ptax);
+      const rate = f.ptaxFor ? f.ptaxFor(c) : f.ptax;
+      const ptax = c.moeda === "USD" ? rate : null;
+      const comparavelCents = f.balanceFor ? f.balanceFor(c) : valorComparavelCents(c, ptax);
       const diferencaCents =
         comparavelCents !== null && f.referenciaCents !== null ? comparavelCents - f.referenciaCents : null;
       const alertas: string[] = [];
       if (!c.trading) alertas.push("Vínculo com trading ausente");
-      if (c.moeda === "USD" && f.ptax === null) alertas.push("Contrato em USD: informe a PTAX negociada");
-      if (c.valorNegociacaoCents === null || c.valorNegociacaoCents === 0) alertas.push("Sem valor negociado comparável");
+      if (!c.moeda) alertas.push("Moeda do contrato não reconhecida");
+      if (c.moeda === "USD" && ptax === null) alertas.push("Contrato em USD: informe a PTAX negociada");
+      if (c.valorNegociacaoCents === null || c.valorNegociacaoCents <= 0) alertas.push("Sem valor negociado comparável");
       return { contrato: c, comparavelCents, diferencaCents, exato: diferencaCents === 0, alertas };
     });
   if (f.referenciaCents !== null) {
@@ -83,8 +90,3 @@ export function listTradings(contratos: Grl019Contrato[]): string[] {
     a.localeCompare(b, "pt-BR"),
   );
 }
-
-export const fmtCents = (c: number | null, moeda: "BRL" | "USD" = "BRL") =>
-  c === null
-    ? "—"
-    : (c / 100).toLocaleString("pt-BR", { style: "currency", currency: moeda, minimumFractionDigits: 2 });

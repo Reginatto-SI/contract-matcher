@@ -4,7 +4,8 @@ import { AnalysisExitGuard } from "@/components/AnalysisExitGuard";
 import { BackToModules, ModuleStorage } from "@/components/ModuleNavigation";
 import { AdvancedFilterDialog } from "@/components/grl019/AdvancedFilterDialog";
 import { ColumnDialog } from "@/components/grl019/ColumnDialog";
-import { ContractDetails } from "@/components/grl019/ContractDetails";
+import { ReconciliationBar } from "@/components/grl019/ReconciliationBar";
+import { SessionHistory } from "@/components/grl019/SessionHistory";
 import { ContractsTable } from "@/components/grl019/ContractsTable";
 import { ImportDialog } from "@/components/grl019/ImportDialog";
 import { TradingSelect } from "@/components/grl019/TradingSelect";
@@ -16,10 +17,13 @@ import { toast } from "@/hooks/use-toast";
 import { emptyFilters, makeAdvancedPredicate } from "@/lib/grl019/filters";
 import { GRL019_LAYOUT } from "@/lib/grl019/layout";
 import type { Grl019Report, ReportColumn } from "@/lib/grl019/report";
-import { buildCandidatos, candidateSearch, listTradings, parseDecimalBR, parsePtax, type Candidato } from "@/lib/grl019/reconcile";
+import { buildCandidatos, candidateSearch, listTradings } from "@/lib/grl019/reconcile";
+import type { Grl019Contrato } from "@/lib/grl019/parse";
+import { formatCents, parseAmountCents, parsePtaxMicros, PTAX_SCALE } from "@/lib/grl019/money";
+import { availableBalanceCents, distribute, makeAccounts, selectionContext, selectionIssue, tradingIssue, type Reconciliation } from "@/lib/grl019/session";
 import {
-  cellText, mergePreferences, normalizeSearch, originalSearchText, preferenceKey, readPreferences, sortCandidates, systemColumns,
-  type ColumnPreference, type ColumnSort,
+  allocationColumnIds, cellText, mergePreferences, normalizeSearch, originalSearchText, preferenceKey, readPreferences, sortCandidates, systemColumns,
+  type ColumnPreference, type ColumnSort, type SessionCandidate,
 } from "@/lib/grl019/table-view";
 import { cn } from "@/lib/utils";
 
@@ -51,8 +55,13 @@ export default function Grl019() {
   const [search, setSearch] = useState("");
   const [advanced, setAdvanced] = useState(emptyFilters);
   const [page, setPage] = useState(0);
-  const [detail, setDetail] = useState<Candidato | null>(null);
-  const detailTrigger = useRef<HTMLButtonElement>(null);
+  const [history, setHistory] = useState<Reconciliation[]>([]);
+  const [selected, setSelected] = useState(new Map<Grl019Contrato, string | null>());
+  const [ptaxOverrides, setPtaxOverrides] = useState(new Map<Grl019Contrato, string>());
+  const [showSelected, setShowSelected] = useState(false);
+  const referenceInput = useRef<HTMLInputElement>(null);
+  const confirming = useRef(false);
+  const nextPayment = useRef(0);
   const [saved, setSaved] = useState(readPreferences);
   const [sort, setSort] = useState<ColumnSort | null>(null);
 
@@ -60,56 +69,126 @@ export default function Grl019() {
   const columns = useMemo(() => [...originalColumns, ...systemColumns], [originalColumns]);
   const columnById = useMemo(() => new Map(columns.map((column) => [column.id, column])), [columns]);
   const preferences = useMemo(() => mergePreferences(columns, saved), [columns, saved]);
-  const visible = preferences.filter(({ visible }) => visible);
+  const forcedColumns = new Set<string>(selected.size ? allocationColumnIds : []);
+  const visible = preferences.filter(({ id, visible }) => visible || forcedColumns.has(id));
   const displayColumns = [...visible.filter(({ pinned }) => pinned), ...visible.filter(({ pinned }) => !pinned)]
     .map(({ id, pinned }) => ({ column: columnById.get(id)!, pinned }));
 
   const tradings = useMemo(() => report ? listTradings(report.contratos) : [], [report]);
-  const referenceValue = parseDecimalBR(reference);
-  const referenciaCents = referenceValue !== null && referenceValue > 0 ? Math.round(referenceValue * 100) : null;
-  const ptax = parsePtax(ptaxText);
-  const invalidPtax = !!ptaxText.trim() && ptax === null;
+  const received = parseAmountCents(reference);
+  const referenciaCents = received > 0 ? received : null;
+  const commonRate = parsePtaxMicros(ptaxText);
+  const invalidPtax = !!ptaxText.trim() && commonRate === null;
+  const invalidReceived = !!reference.trim() && referenciaCents === null;
   const hasSearch = !!search.trim();
   const searchIndex = useMemo(() => report && hasSearch
     ? new Map(report.contratos.map((contract) => [contract, originalSearchText(contract, report.columns)]))
     : null, [report, hasSearch]);
 
-  const calculated = useMemo(() => {
+  const rates = useMemo(() => new Map(report?.contratos.map((contract) => {
+    const override = ptaxOverrides.get(contract)?.trim();
+    return [contract, contract.moeda === "USD" ? (override ? parsePtaxMicros(override) : commonRate) : null];
+  })), [report, ptaxOverrides, commonRate]);
+  const accounts = useMemo(() => makeAccounts(report?.contratos ?? [], history, report?.columns), [report, history]);
+  const first = selected.keys().next().value;
+  const context = useMemo(() => selectionContext(first, accounts), [first, accounts]);
+  const distribution = useMemo(() => distribute(selected, accounts, rates, referenciaCents), [selected, accounts, rates, referenciaCents]);
+  const allCandidates = useMemo(() => report ? buildCandidatos(report.contratos, {
+    trading: null, referenciaCents, ptax: null, busca: "",
+    ptaxFor: (contract) => {
+      const rate = rates.get(contract);
+      return rate ? rate / PTAX_SCALE : null;
+    },
+    balanceFor: (contract) => {
+      const account = accounts.get(contract);
+      return selectionIssue(contract, account, context) ? null : availableBalanceCents(account, rates.get(contract) ?? null);
+    },
+  }) : [], [report, rates, referenciaCents, accounts, context]);
+  const rowIds = useMemo(() => new Map(report?.contratos.map((contract, index) => [contract, index])), [report]);
+  const onlySelected = showSelected && selected.size > 0;
+  const candidates = useMemo(() => {
     if (!report) return [];
     const matchesAdvanced = makeAdvancedPredicate(advanced, report.columns);
-    return buildCandidatos(report.contratos.filter(matchesAdvanced), { trading, referenciaCents, ptax, busca: "" });
-  }, [report, advanced, trading, referenciaCents, ptax]);
-
-  const candidates = useMemo(() => {
     const query = normalizeSearch(search);
-    if (!query) return calculated;
     const matchesContract = candidateSearch(search);
-    return calculated.filter((row) => matchesContract(row.contrato) || searchIndex?.get(row.contrato)?.includes(query) ||
-      systemColumns.some((column) => {
-        const text = cellText(row, column);
-        return text !== "—" && normalizeSearch(text).includes(query);
-      }));
-  }, [calculated, search, searchIndex]);
+
+    return allCandidates.flatMap((candidate): SessionCandidate[] => {
+      const contract = candidate.contrato;
+      const draft = distribution.drafts.get(contract);
+      if (onlySelected ? !draft : (trading !== null && contract.trading !== trading) || !matchesAdvanced(contract)) return [];
+      const row: SessionCandidate = {
+        ...candidate, rowId: rowIds.get(contract)!, account: accounts.get(contract)!, draft,
+        ptaxMicros: rates.get(contract) ?? null, selectionIssue: selectionIssue(contract, accounts.get(contract), context),
+      };
+      if (onlySelected || !query || matchesContract(contract) || searchIndex?.get(contract)?.includes(query)) return [row];
+      return systemColumns.some((column) => {
+        const value = cellText(row, column);
+        return value !== "—" && normalizeSearch(value).includes(query);
+      }) ? [row] : [];
+    });
+  }, [report, allCandidates, advanced, search, searchIndex, trading, accounts, distribution.drafts, rates, rowIds, onlySelected, context]);
 
   const sorted = useMemo(() => sort ? sortCandidates(candidates, columnById.get(sort.id), sort.direction) : candidates,
     [candidates, columnById, sort]);
   const metrics = useMemo(() => {
-    const totals = { exact: 0, unlinked: 0, noPtax: 0 };
+    const totals = { available: 0, exact: 0, unlinked: 0, noPtax: 0 };
     for (const row of candidates) {
+      if (tradingIssue(row.contrato, null)) totals.unlinked++;
+      if (row.account.issue || row.selectionIssue) continue;
+      totals.available++;
       if (row.exato) totals.exact++;
-      if (!row.contrato.trading) totals.unlinked++;
-      if (row.contrato.moeda === "USD" && ptax === null) totals.noPtax++;
+      if (row.contrato.moeda === "USD" && row.ptaxMicros === null) totals.noPtax++;
     }
     return totals;
-  }, [candidates, ptax]);
+  }, [candidates]);
+
+  function clearSelection() {
+    setSelected(new Map());
+    setShowSelected(false);
+    setPage(0);
+  }
 
   function handleImport(next: Grl019Report) {
     setReport(next);
     setTrading(null);
     setAdvanced(emptyFilters);
-    setPage(0);
     setSort(null);
-    setDetail(null);
+    setPtaxOverrides(new Map());
+    clearSelection();
+  }
+
+  function selectContract(contract: Grl019Contrato, checked: boolean) {
+    const account = accounts.get(contract);
+    if (checked && (account?.issue || selectionIssue(contract, account, context))) return;
+    if (checked) confirming.current = false;
+    if (!checked && selected.size === 1) {
+      setShowSelected(false);
+      if (onlySelected) setPage(0);
+    }
+    setSelected((previous) => {
+      const next = new Map(previous);
+      if (checked) {
+        const currentContext = selectionContext(previous.keys().next().value, accounts);
+        if (!next.has(contract) && !selectionIssue(contract, account, currentContext)) next.set(contract, null);
+      } else next.delete(contract);
+      return next;
+    });
+  }
+
+  function confirmReconciliation() {
+    if (!distribution.canConfirm || confirming.current) return;
+    confirming.current = true;
+    const payment: Reconciliation = {
+      id: crypto.randomUUID?.() ?? `${performance.timeOrigin}-${++nextPayment.current}`, confirmedAt: new Date().toISOString(),
+      receivedCents: referenciaCents, allocations: distribution.allocations,
+    };
+    setHistory((current) => [...current, payment]);
+    clearSelection();
+    setReference("");
+    setPtaxText("");
+    setPtaxOverrides(new Map());
+    referenceInput.current?.focus();
+    toast({ title: "Conciliação confirmada", description: `${formatCents(payment.receivedCents)} registrados nesta sessão.` });
   }
 
   function savePreferences(next: ColumnPreference[]) {
@@ -128,19 +207,20 @@ export default function Grl019() {
 
   return (
     <div className="min-h-screen bg-background">
-      <AnalysisExitGuard active={!!(report || importOpen || reference || ptaxText || search)} />
+      <AnalysisExitGuard active={!!(report || importOpen || reference || ptaxText || search || history.length)} />
       <header className="border-b bg-card">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-start justify-between gap-4 px-4 py-5 sm:px-6">
           <div>
             <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Conciliação Bancária — GRL019</h1>
-            <p className="mt-1 text-sm text-muted-foreground">Pesquise contratos de recebimento e compare os valores negociados.</p>
+            <p className="mt-1 text-sm text-muted-foreground">Pesquise contratos, distribua o valor recebido e confirme a conciliação.</p>
             <ModuleStorage module="GRL019" />
           </div>
           <BackToModules />
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1440px] space-y-4 px-4 py-5 sm:px-6">
+      <main className={cn("mx-auto max-w-[1440px] space-y-4 px-4 py-5 sm:px-6",
+        selected.size > 0 && "pb-60 md:pb-40")}>
         <Card className="flex flex-wrap items-center justify-between gap-3 p-4 shadow-sm">
           <div className="flex min-w-0 items-center gap-3">
             <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-primary-soft text-primary">
@@ -154,11 +234,17 @@ export default function Grl019() {
               </p>
             </div>
           </div>
-          <ImportDialog open={importOpen} onOpenChange={setImportOpen} onImported={handleImport} />
+          <div className="flex flex-wrap items-center gap-2">
+            <SessionHistory history={history} onUndo={(id) => {
+              setHistory((current) => current.filter((payment) => payment.id !== id));
+              toast({ title: "Conciliação desfeita", description: "Os saldos da sessão foram atualizados." });
+            }} />
+            <ImportDialog open={importOpen} onOpenChange={setImportOpen} onImported={handleImport} />
+          </div>
         </Card>
 
         <div className="grid grid-cols-2 gap-2 lg:grid-cols-4 lg:gap-4">
-          <Kpi icon={ListChecks} label="Contratos candidatos" value={report ? candidates.length : null} tone="bg-primary-soft text-primary" />
+          <Kpi icon={ListChecks} label="Contratos candidatos" value={report ? metrics.available : null} tone="bg-primary-soft text-primary" />
           <Kpi icon={CheckCircle2} label="Valor exato" value={report ? metrics.exact : null} tone="bg-success-soft text-success" />
           <Kpi icon={Unlink} label="Sem vínculo" value={report ? metrics.unlinked : null} tone="bg-warning-soft text-amber-800" />
           <Kpi icon={AlertTriangle} label="USD sem PTAX" value={report ? metrics.noPtax : null} tone="bg-destructive-soft text-destructive" />
@@ -172,8 +258,10 @@ export default function Grl019() {
           </div>
           <div className="min-w-0 space-y-1">
             <Label htmlFor="grl019-reference">Valor recebido (R$)</Label>
-            <Input id="grl019-reference" inputMode="decimal" placeholder="0,00" value={reference} disabled={!report}
+            <Input id="grl019-reference" ref={referenceInput} inputMode="decimal" placeholder="0,00" value={reference} disabled={!report}
+              aria-invalid={invalidReceived} aria-describedby={invalidReceived ? "grl019-reference-error" : undefined}
               onChange={(event) => { setReference(event.target.value); setPage(0); }} />
+            {invalidReceived && <p id="grl019-reference-error" className="text-xs text-destructive">Informe um valor positivo com até duas casas decimais.</p>}
           </div>
           <div className="min-w-0 space-y-1">
             <Label htmlFor="grl019-ptax">PTAX negociada (USD)</Label>
@@ -197,10 +285,15 @@ export default function Grl019() {
 
         <Card className="min-w-0 overflow-hidden shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3">
-            <h2 className="font-semibold">Contratos de recebimento</h2>
+            <div>
+              <h2 className="font-semibold">Contratos de recebimento</h2>
+              <p className="text-xs text-muted-foreground">{onlySelected
+                ? "Exibindo contratos selecionados em todos os filtros e páginas."
+                : "O saldo considera as conciliações desta sessão."}</p>
+            </div>
             <div className="flex flex-wrap items-center gap-2">
               {sort && <Button size="sm" variant="ghost" onClick={() => { setSort(null); setPage(0); }}>Ordenação automática</Button>}
-              <ColumnDialog columns={columns} preferences={preferences} disabled={!report} onSave={savePreferences} />
+              <ColumnDialog columns={columns} preferences={preferences} disabled={!report} selectionActive={selected.size > 0} onSave={savePreferences} />
             </div>
           </div>
           <ContractsTable rows={sorted} columns={displayColumns} page={page} onPageChange={setPage} sort={sort}
@@ -209,11 +302,17 @@ export default function Grl019() {
               setSort((current) => ({ id, direction: current?.id === id && current.direction === "asc" ? "desc" : "asc" }));
               setPage(0);
             }}
-            onDetails={(row, trigger) => { detailTrigger.current = trigger; setDetail(row); }} imported={!!report} />
+            ptaxOverrides={ptaxOverrides} onSelect={selectContract}
+            onAmount={(contract, text) => setSelected((current) => current.has(contract) ? new Map(current).set(contract, text) : current)}
+            onPtax={(contract, text) => setPtaxOverrides((current) => new Map(current).set(contract, text))}
+            imported={!!report} />
         </Card>
       </main>
-      <ContractDetails row={detail} columns={report?.columns ?? []} onClose={() => setDetail(null)}
-        restoreFocus={() => detailTrigger.current?.focus()} />
+      {selected.size > 0 && <ReconciliationBar count={selected.size} received={referenciaCents}
+        payer={context?.payer ?? null} assigned={distribution.assignedCents} difference={distribution.differenceCents} issue={distribution.issue}
+        canConfirm={distribution.canConfirm} onlySelected={onlySelected}
+        onToggleSelected={() => { setShowSelected(!onlySelected); setPage(0); }}
+        onClear={clearSelection} onConfirm={confirmReconciliation} />}
     </div>
   );
 }

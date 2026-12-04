@@ -56,7 +56,28 @@ export async function readGrl019Report(file: File) {
     throw new Error(`Relatório GRL019: planilha sem dados após o cabeçalho. Aba lida: "${sheetName}".`);
   }
 
-  return { ...parseGrl019(rows), columns, arquivo: file.name };
+  const parsed = parseGrl019(rows);
+  const identifierColumns = columns.flatMap((column, index) => {
+    const label = column.label.trim().replace(/\s+/g, " ").toUpperCase();
+    return label === "CONTRATO" || label === "CONTRATO VINCULADO" ? [{ column, label, index }] : [];
+  });
+  for (const contract of parsed.contratos) {
+    const sourceRow = contract.original.__rowNum__;
+    if (typeof sourceRow !== "number") continue;
+    const formattedIds: Record<string, string> = Object.create(null);
+    for (const { column, label, index } of identifierColumns) {
+      const source = sheet[XLSX.utils.encode_cell({ r: sourceRow, c: range.s.c + index })] as XLSX.CellObject | undefined;
+      if (source?.t !== "n" || !source.w || !/^0\d+$/.test(source.w)) continue;
+      formattedIds[column.key] = source.w;
+      if (column.key === column.label) {
+        if (label === "CONTRATO") contract.contrato = source.w;
+        else contract.contratoVinculado = source.w;
+      }
+    }
+    if (Object.keys(formattedIds).length) contract.formattedIds = formattedIds;
+  }
+
+  return { ...parsed, columns, arquivo: file.name };
 }
 
 export type Grl019Report = Awaited<ReturnType<typeof readGrl019Report>>;

@@ -12,10 +12,11 @@ interface Props {
   columns: ViewColumn[];
   preferences: ColumnPreference[];
   disabled: boolean;
+  selectionActive: boolean;
   onSave: (preferences: ColumnPreference[]) => void;
 }
 
-export function ColumnDialog({ columns, preferences, disabled, onSave }: Props) {
+export function ColumnDialog({ columns, preferences, disabled, selectionActive, onSave }: Props) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<ColumnPreference[]>([]);
   const [query, setQuery] = useState("");
@@ -45,6 +46,7 @@ export function ColumnDialog({ columns, preferences, disabled, onSave }: Props) 
           <DialogTitle>Colunas da tabela</DialogTitle>
           <DialogDescription>
             Ajuste visibilidade, ordem e fixação à esquerda. As preferências são salvas neste navegador.
+            {selectionActive && " PTAX, valor a conciliar e saldo ficam visíveis durante a seleção."}
           </DialogDescription>
         </DialogHeader>
         <Input aria-label="Pesquisar colunas" placeholder="Pesquisar colunas" value={query} onChange={(event) => setQuery(event.target.value)} />
