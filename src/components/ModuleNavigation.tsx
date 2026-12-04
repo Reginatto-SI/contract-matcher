@@ -20,7 +20,7 @@ export function ModuleStorage({ module }: { module: "GRL053" | "GRL019" }) {
       <span>
         {module === "GRL053"
           ? "Processamento local. Dados temporários. Arquivos não armazenados no banco de dados."
-          : "Processamento local nesta fase. Histórico em nuvem previsto para uma fase posterior."}
+          : "Relatório processado no navegador. Conciliações confirmadas ficam salvas no histórico em nuvem."}
       </span>
     </p>
   );

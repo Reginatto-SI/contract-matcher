@@ -7,6 +7,7 @@ import { ErrorBoundary } from "@/components/ErrorBoundary";
 import ModuleCenter from "./pages/ModuleCenter";
 import Grl053 from "./pages/Grl053";
 import Grl019 from "./pages/Grl019.tsx";
+import { TeamGate } from "@/components/grl019/TeamGate";
 import NotFound from "./pages/NotFound.tsx";
 
 const queryClient = new QueryClient();
@@ -21,7 +22,7 @@ const router = createBrowserRouter([
     children: [
       { path: "/", element: <ModuleCenter /> },
       { path: "/grl053", element: <Grl053 /> },
-      { path: "/grl019", element: <Grl019 /> },
+      { path: "/grl019", element: <TeamGate><Grl019 /></TeamGate> },
       { path: "*", element: <NotFound /> },
     ],
   },

@@ -1,4 +1,5 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { loadHistory, saveReconciliation } from "@/lib/grl019/history-store";
 import { AlertTriangle, CheckCircle2, FileSpreadsheet, ListChecks, Search, Unlink, type LucideIcon } from "lucide-react";
 import { AnalysisExitGuard } from "@/components/AnalysisExitGuard";
 import { BackToModules, ModuleStorage } from "@/components/ModuleNavigation";
@@ -64,6 +65,13 @@ export default function Grl019() {
   const nextPayment = useRef(0);
   const [saved, setSaved] = useState(readPreferences);
   const [sort, setSort] = useState<ColumnSort | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    loadHistory().then((rows) => { if (active) setHistory(rows); })
+      .catch(() => toast({ title: "Histórico indisponível", description: "Não foi possível carregar as conciliações salvas.", variant: "destructive" }));
+    return () => { active = false; };
+  }, []);
 
   const originalColumns = report?.columns ?? initialColumns;
   const columns = useMemo(() => [...originalColumns, ...systemColumns], [originalColumns]);
@@ -183,12 +191,17 @@ export default function Grl019() {
       receivedCents: referenciaCents, allocations: distribution.allocations,
     };
     setHistory((current) => [...current, payment]);
+    saveReconciliation(payment).catch(() => toast({
+      title: "Conciliação não salva na nuvem",
+      description: "Ela vale nesta tela, mas não ficou no histórico. Verifique a conexão e confirme novamente depois.",
+      variant: "destructive",
+    }));
     clearSelection();
     setReference("");
     setPtaxText("");
     setPtaxOverrides(new Map());
     referenceInput.current?.focus();
-    toast({ title: "Conciliação confirmada", description: `${formatCents(payment.receivedCents)} registrados nesta sessão.` });
+    toast({ title: "Conciliação confirmada", description: `${formatCents(payment.receivedCents)} registrados no histórico.` });
   }
 
   function savePreferences(next: ColumnPreference[]) {
