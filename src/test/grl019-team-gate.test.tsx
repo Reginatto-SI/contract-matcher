@@ -8,7 +8,7 @@ const { getSession, onAuthStateChange, setSession, invoke, verifySession } = vi.
 vi.mock("@/integrations/supabase/client", () => ({
   supabase: { auth: { getSession, onAuthStateChange, setSession }, functions: { invoke } },
 }));
-vi.mock("@/lib/grl019/history-store", () => ({ sessionIsValid: verifySession }));
+vi.mock("@/lib/grl019/history-store", () => ({ sessionIsValid: verifySession, clearCloudCache: vi.fn() }));
 import { TeamGate } from "@/components/grl019/TeamGate";
 
 function renderGate() {

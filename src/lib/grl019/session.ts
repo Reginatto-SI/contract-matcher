@@ -106,14 +106,19 @@ function contractDivergences(scope: IdentityScope, confirmed: ContractSnapshot) 
 
 export function makeAccounts(contracts: Grl019Contrato[], history: Reconciliation[], columns: ReportColumn[] = [],
   approvedKeys?: (string | null)[]) {
-  const scopes = contracts.map((contract) => ({
-    contract,
-    owner: JSON.stringify([normalizeId(contract.codClifor), contract.cpfCnpj.replace(/\D/g, ""),
-      contract.codClifor || contract.cpfCnpj ? "" : normalizeId(contract.agricultor)]),
-    code: normalizeCode(String(getCol(contract.original, ["COD.EMPRESA"]) ?? "")),
-    name: normalizeId(contract.empresa),
-    number: normalizeCode(contract.contrato),
-  }));
+  const companyColumn = columns.find(({ key }) => typeof key === "string" && normalizeId(key) === "COD.EMPRESA")?.key;
+  const scopes = contracts.map((contract) => {
+    const rawCode = companyColumn && Object.prototype.hasOwnProperty.call(contract.original, companyColumn)
+      ? contract.original[companyColumn] : getCol(contract.original, ["COD.EMPRESA"]);
+    return {
+      contract,
+      owner: JSON.stringify([normalizeId(contract.codClifor), contract.cpfCnpj.replace(/\D/g, ""),
+        contract.codClifor || contract.cpfCnpj ? "" : normalizeId(contract.agricultor)]),
+      code: normalizeCode(String(rawCode ?? "")),
+      name: normalizeId(contract.empresa),
+      number: normalizeCode(contract.contrato),
+    };
+  });
   const imported = byContractNumber(scopes, ({ number }) => number);
 
   const ledger = new Map<string, LedgerEntry>();

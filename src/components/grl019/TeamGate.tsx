@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Lock } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
-import { sessionIsValid } from "@/lib/grl019/history-store";
+import { clearCloudCache, sessionIsValid } from "@/lib/grl019/history-store";
 import { BackToModules } from "@/components/ModuleNavigation";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -19,14 +19,21 @@ export function TeamGate({ children }: { children: ReactNode }) {
     let active = true;
     let checkId = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    function lock() {
+      clearCloudCache();
+      setState("locked");
+    }
     async function check() {
       const id = ++checkId;
       try {
         const { data, error } = await supabase.auth.getSession();
         const valid = !error && !!data.session && await sessionIsValid();
-        if (active && id === checkId) setState(valid ? "open" : "locked");
+        if (active && id === checkId) {
+          if (valid) setState("open");
+          else lock();
+        }
       } catch {
-        if (active && id === checkId) setState("locked");
+        if (active && id === checkId) lock();
       }
     }
     function scheduleCheck() {
@@ -38,7 +45,7 @@ export function TeamGate({ children }: { children: ReactNode }) {
     const { data } = supabase.auth.onAuthStateChange((event) => {
       if (event === "SIGNED_OUT") {
         ++checkId;
-        if (active) setState("locked");
+        if (active) lock();
       } else if (event === "TOKEN_REFRESHED") scheduleCheck();
     });
     window.addEventListener("focus", scheduleCheck);
@@ -55,6 +62,7 @@ export function TeamGate({ children }: { children: ReactNode }) {
     if (busy || !password) return;
     setBusy(true);
     setError(null);
+    clearCloudCache();
     try {
       const { data, error: fnError } = await supabase.functions.invoke("team-login", { body: { password } });
       if (fnError || !data?.ok) {

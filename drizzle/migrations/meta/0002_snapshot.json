@@ -220,6 +220,12 @@
           "type": "jsonb",
           "primaryKey": false,
           "notNull": false
+        },
+        "validated_revision": {
+          "name": "validated_revision",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {

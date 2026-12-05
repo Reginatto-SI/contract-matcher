@@ -40,6 +40,7 @@ export const grl019Imports = pgTable("grl019_imports", {
   shipments: integer("expedicoes").notNull().default(0),
   report: text("report"),
   contractKeys: jsonb("contract_keys"),
+  validatedRevision: bigint("validated_revision", { mode: "number" }),
 }, (table) => [
   index("grl019_imports_imported_idx").on(table.importedAt.desc()),
   teamRead("Equipe le importacoes"),

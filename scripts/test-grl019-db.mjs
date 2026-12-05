@@ -40,7 +40,7 @@ const role = (name, statement, jwt = {}) =>
   sql(`SET ROLE ${name}; SET request.jwt.claims TO ${literal(jwt)}; ${statement}`);
 const auth = (statement) => role("authenticated", statement, claims(session));
 const service = (statement) => role("service_role", statement);
-const revision = () => auth("SELECT public.grl019_data_revision();");
+const revision = () => auth("SELECT public.grl019_data_revision()->>'revision';");
 
 function contract(id, options = {}) {
   const { company = "Cooperativa A", code = "004", currency = "R$", aj = 100, trading = "Trading A", linked = "201", owner = "21" } = options;
@@ -54,9 +54,20 @@ function contract(id, options = {}) {
     contrato: id, empresa: "empresa inventada", valorNegociacaoCents: 123456789, moeda: "EUR", trading: "Trading inventada",
   };
 }
-const report = (rows) => ({ columns: Object.keys(rows[0].original).map((label) => ({ label })), contratos: rows, arquivo: "synthetic.xlsx" });
-const importReport = (id, previous, rev, rows) => auth(`SELECT public.grl019_registrar_importacao(
-  ${literal(id)}, 'synthetic.xlsx', ${rows.length}, ${rows.length}, 0, ${literal(JSON.stringify(report(rows)))}, ${literal(previous)}, ${literal(rev)});`).then(JSON.parse);
+function report(rows, compact = false) {
+  const columns = Object.keys(rows[0].original).map((label) => ({ label, key: label }));
+  const base = { columns, contratos: rows, arquivo: "synthetic.xlsx" };
+  return compact ? { ...base, originalEncoding: "columns", contratos: rows.map((row) => ({
+    ...row, original: columns.map(({ key }) => row.original[key] ?? null),
+  })) } : base;
+}
+const importReport = (id, previous, rev, rows, compact = false) => auth(`SELECT public.grl019_registrar_importacao(
+  ${literal(id)}, 'synthetic.xlsx', ${rows.length}, ${rows.length}, 0, ${literal(JSON.stringify(report(rows, compact)))}, ${literal(previous)}, ${literal(rev)});`)
+  .then(JSON.parse).then((saved) => {
+    const keys = Array(rows.length).fill(null);
+    for (const [key, pos] of Object.entries(saved.keys)) keys[pos] = key;
+    return { ...saved, keys };
+  });
 const confirm = (id, amount, lines, importId, rev) => auth(`SELECT public.grl019_confirmar(
   ${literal(id)}, ${amount}, ${literal(lines)}::jsonb, ${literal(importId)}, ${literal(rev)});`).then(JSON.parse);
 const allocation = (key, cents, units = cents, ptaxMicros = null) => ({ key, brlCents: cents, units, ptaxMicros });
@@ -127,6 +138,9 @@ try {
   assert.equal(await role("authenticated", "SELECT count(*) FROM public.grl019_conciliacoes;", oldClaims), "0");
   await auth("INSERT INTO public.grl019_preferencias (columns) VALUES ('[{\"id\":\"original\",\"visible\":true}]');");
   assert.equal(await auth("SELECT columns->0->>'id' FROM public.grl019_preferencias;"), "original");
+  assert.deepEqual(JSON.parse(await auth("SELECT public.grl019_data_revision();")), {
+    revision: "0", importId: legacyImport, sessionId: session, preferences: [{ id: "original", visible: true }],
+  });
   assert.equal(await role("authenticated", "SELECT count(*) FROM public.grl019_preferencias;", oldClaims), "0");
   await assert.rejects(role("anon", "SELECT count(*) FROM public.grl019_conciliacoes;"), /permission denied/);
   await assert.rejects(auth("UPDATE public.grl019_contratos SET negotiated_units = 50000;"), /permission denied/);
@@ -141,10 +155,15 @@ try {
     contract("USD-FULL", { currency: "US$", aj: 1 }), contract("USD-PART", { currency: "USD", aj: 10 }),
     contract("CONCURRENT", { aj: 10 }), contract("OTHER-TRADING", { trading: "Trading B" }),
   ];
-  const saved = await importReport(firstImport, legacyImport, "0", rows);
+  const saved = await importReport(firstImport, legacyImport, "0", rows, true);
   assert.equal(saved.revision, "1");
   assert.deepEqual(saved.keys, [legacyKey, keyOf("5", "BRL-B"), keyOf("6", "SAME-NAME"), null, keyOf("4", "RENAMED"),
     keyOf("4", "USD-FULL"), keyOf("4", "USD-PART"), keyOf("4", "CONCURRENT"), keyOf("4", "OTHER-TRADING")]);
+  const malformed = report(legacyRows, true);
+  malformed.contratos[0].original.pop();
+  await assert.rejects(auth(`SELECT public.grl019_registrar_importacao(gen_random_uuid(), 'malformed.xlsx', 1, 1, 0,
+    ${literal(JSON.stringify(malformed))}, ${literal(firstImport)}, '1');`), /grl019_invalid_import/);
+  assert.equal(await revision(), "1");
   await assert.rejects(confirm("mixed-company", 200, [allocation(legacyKey, 100), allocation(saved.keys[2], 100)], firstImport, "1"),
     /grl019_company_mismatch/);
   await assert.rejects(confirm("mixed-trading", 200, [allocation(legacyKey, 100), allocation(saved.keys[8], 100)], firstImport, "1"),
@@ -201,12 +220,17 @@ try {
   assert.equal(await sql("SELECT allocations->0->'contract'->>'company' FROM public.grl019_conciliacoes WHERE id = 'legacy-payment';"), "Cooperativa A");
 
   const fallbackImport = randomUUID();
-  const fallback = await importReport(fallbackImport, secondImport, await revision(),
-    [contract("FALLBACK", { company: "Cooperativa C", code: "" })]);
+  const fallbackRows = [contract("FALLBACK", { company: "Cooperativa C", code: "" })];
+  const fallback = await importReport(fallbackImport, secondImport, await revision(), fallbackRows, true);
   assert.deepEqual(fallback.keys, [JSON.stringify(["name", "COOPERATIVA C", "FALLBACK"])]);
-  await confirm("fallback-payment", 4000, [allocation(fallback.keys[0], 4000)], fallbackImport, fallback.revision);
+  const unchangedImport = randomUUID();
+  const unchanged = await importReport(unchangedImport, fallbackImport, fallback.revision, fallbackRows, true);
+  assert.deepEqual(unchanged.keys, fallback.keys);
+  assert.equal(await sql("SELECT import_id FROM public.grl019_contratos WHERE contract = 'FALLBACK';"), fallbackImport);
+  assert.equal(await sql("SELECT count(*) FROM public.grl019_imports WHERE report IS NOT NULL OR contract_keys IS NOT NULL;"), "1");
+  await confirm("fallback-payment", 4000, [allocation(fallback.keys[0], 4000)], unchangedImport, unchanged.revision);
   const codeImport = randomUUID();
-  const identified = await importReport(codeImport, fallbackImport, await revision(), [contract("FALLBACK", { company: "Cooperativa C", code: "7" })]);
+  const identified = await importReport(codeImport, unchangedImport, await revision(), [contract("FALLBACK", { company: "Cooperativa C", code: "7" })]);
   assert.deepEqual(identified.keys, fallback.keys);
   const renamedImport = randomUUID();
   const renamed = await importReport(renamedImport, codeImport, await revision(), [contract("FALLBACK", { company: "Cooperativa Nova", code: "7" })]);

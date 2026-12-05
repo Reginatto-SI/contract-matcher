@@ -74,22 +74,55 @@ function requireRevision(data: unknown): string {
   return data;
 }
 
-async function readRevision() {
+interface CloudState {
+  revision: string;
+  sessionId: string;
+  importId: string | null;
+}
+
+let cached: (CloudState & { rows: Reconciliation[]; latest: StoredImport | null }) | null = null;
+let cacheEpoch = 0;
+
+export function clearCloudCache() {
+  cached = null;
+  cacheEpoch++;
+}
+
+async function readCloudState() {
   const { data, error } = await supabase.rpc("grl019_data_revision");
   if (error) throw error;
-  return requireRevision(data);
+  const state = data as unknown as CloudState & { preferences: unknown };
+  if (!state?.sessionId || typeof state.sessionId !== "string" ||
+    (state.importId !== null && typeof state.importId !== "string")) throw new Error("grl019_history_incomplete");
+  return {
+    revision: requireRevision(state.revision), sessionId: state.sessionId, importId: state.importId,
+    shared: state.preferences == null ? null : sanitizePreferences(state.preferences),
+  };
 }
 
 export async function loadCloudData() {
-  const revision = await readRevision();
-  const [rows, latest, shared] = await Promise.all([loadHistory(), loadLatestImport(), loadSharedPreferences()]);
-  if (await readRevision() !== revision) throw new Error("grl019_history_changed");
-  return { rows, latest, shared, revision };
+  const epoch = cacheEpoch;
+  const { revision, importId, sessionId, shared } = await readCloudState();
+  if (epoch !== cacheEpoch) throw new Error("grl019_history_changed");
+  const previous = cached?.sessionId === sessionId ? cached : null;
+  if (previous?.revision === revision && previous.importId === importId) {
+    return { rows: previous.rows, latest: previous.latest, revision, shared };
+  }
+  const [rows, latest] = await Promise.all([
+    loadHistory(), previous?.importId === importId ? previous.latest : loadLatestImport(importId),
+  ]);
+  const after = await readCloudState();
+  if (after.revision !== revision || after.importId !== importId || after.sessionId !== sessionId || epoch !== cacheEpoch) {
+    throw new Error("grl019_history_changed");
+  }
+  cached = { rows, latest, revision, importId, sessionId };
+  return { rows, latest, revision, shared: after.shared };
 }
 
 type Confirmed = Pick<Reconciliation, "confirmedAt" | "allocations" | "reversedAt"> & { revision: string };
 
 export async function confirmOnServer(payment: Omit<Reconciliation, "confirmedAt">, importId: string, revision: string) {
+  const previous = cached;
   const { data, error } = await supabase.rpc("grl019_confirmar", {
     p_id: payment.id, p_received_cents: payment.receivedCents, p_import_id: importId, p_revision: revision,
     p_allocations: payment.allocations.map(({ contract, brlCents, units, ptaxMicros }) => ({ key: contract.key, brlCents, units, ptaxMicros })),
@@ -99,26 +132,53 @@ export async function confirmOnServer(payment: Omit<Reconciliation, "confirmedAt
   if (typeof saved?.confirmedAt !== "string" || !Array.isArray(saved.allocations) || !saved.allocations.length) {
     throw new Error("grl019_history_incomplete");
   }
-  return { ...saved, revision: requireRevision(saved.revision) };
+  const nextRevision = requireRevision(saved.revision);
+  if (previous && cached === previous && previous.revision === revision && previous.importId === importId) {
+    const confirmed = { ...saved, id: payment.id, receivedCents: payment.receivedCents };
+    cached = { ...previous, revision: nextRevision, rows: [...previous.rows.filter(({ id }) => id !== payment.id), confirmed] };
+  }
+  return { ...saved, revision: nextRevision };
 }
 
 export async function reverseOnServer(id: string, revision: string) {
+  const previous = cached;
   const { data, error } = await supabase.rpc("grl019_estornar", { p_id: id, p_revision: revision });
   if (error) throw error;
   const saved = data as { reversedAt: string; revision: string };
   if (typeof saved?.reversedAt !== "string") throw new Error("grl019_history_incomplete");
-  return { reversedAt: saved.reversedAt, revision: requireRevision(saved.revision) };
+  const nextRevision = requireRevision(saved.revision);
+  if (previous && cached === previous && previous.revision === revision) {
+    cached = { ...previous, revision: nextRevision, rows: previous.rows.map((row) => row.id === id ? { ...row, reversedAt: saved.reversedAt } : row) };
+  }
+  return { reversedAt: saved.reversedAt, revision: nextRevision };
 }
 
 // Postgres não aceita o caractere nulo, usado nas chaves de colunas sem título.
 const NUL = "\\u0000";
 const NUL_STORED = "\\ue000";
-const encodeReport = (report: Grl019Report) => JSON.stringify(report).split(NUL).join(NUL_STORED);
+function encodeReport(report: Grl019Report) {
+  const keys = report.columns.map(({ key }) => key);
+  return JSON.stringify({ ...report, originalEncoding: "columns", contratos: report.contratos.map(({ original, ...contract }) => ({
+    ...contract, original: keys.map((key) => original[key] ?? null),
+  })) }).split(NUL).join(NUL_STORED);
+}
+
 function decodeReport(text: string): Grl019Report | null {
   try {
-    const value = JSON.parse(text.split(NUL_STORED).join(NUL)) as Partial<Grl019Report> | null;
-    const valid = !!value && Array.isArray(value.columns) && Array.isArray(value.contratos) && typeof value.arquivo === "string";
-    return valid ? value as Grl019Report : null;
+    const value = JSON.parse(text.split(NUL_STORED).join(NUL)) as (Grl019Report & { originalEncoding?: string }) | null;
+    if (!value || !Array.isArray(value.columns) || !Array.isArray(value.contratos) || typeof value.arquivo !== "string") return null;
+    if (value.originalEncoding === undefined) return value;
+    if (value.originalEncoding !== "columns") return null;
+    const keys = value.columns.map(({ key }) => key);
+    if (keys.some((key) => typeof key !== "string") || new Set(keys).size !== keys.length) return null;
+    for (const contract of value.contratos) {
+      const cells = contract.original;
+      if (!Array.isArray(cells) || cells.length !== keys.length) return null;
+      const original = Object.create(null) as typeof contract.original;
+      for (let index = 0; index < keys.length; index++) original[keys[index]] = cells[index];
+      contract.original = original;
+    }
+    return value;
   } catch {
     return null;
   }
@@ -133,24 +193,30 @@ export interface StoredImport {
 
 function parseImportKeys(keys: unknown, report: Grl019Report) {
   if (keys === null) return null;
-  if (!Array.isArray(keys) || keys.length !== report.contratos.length ||
-    keys.some((key) => key !== null && (typeof key !== "string" || !key))) {
-    throw new Error("grl019_history_incomplete");
+  if (!keys || typeof keys !== "object" || Array.isArray(keys)) throw new Error("grl019_history_incomplete");
+  const positions = Array<string | null>(report.contratos.length).fill(null);
+  for (const [key, pos] of Object.entries(keys)) {
+    if (!key || typeof pos !== "number" || !Number.isSafeInteger(pos) || pos < 0 || pos >= positions.length || positions[pos] !== null) {
+      throw new Error("grl019_history_incomplete");
+    }
+    positions[pos] = key;
   }
-  return keys as (string | null)[];
+  return positions;
 }
 
-export async function loadLatestImport(): Promise<StoredImport | null> {
+async function loadLatestImport(id: string | null): Promise<StoredImport | null> {
+  if (id === null) return null;
   const { data, error } = await supabase.from("grl019_imports").select("id, imported_at, report, contract_keys")
-    .not("report", "is", null).order("imported_at", { ascending: false }).order("id", { ascending: false }).limit(1).maybeSingle();
+    .eq("id", id).maybeSingle();
   if (error) throw error;
-  if (!data) return null;
+  if (!data || data.id !== id) throw new Error("grl019_history_incomplete");
   const report = data.report ? decodeReport(data.report) : null;
   if (!report) throw new Error("grl019_history_incomplete");
   return { id: data.id, report, importedAt: data.imported_at, keys: parseImportKeys(data.contract_keys, report) };
 }
 
 export async function saveImport(report: Grl019Report, previousId: string | null, revision: string) {
+  const previous = cached;
   const id = crypto.randomUUID();
   const { data, error } = await supabase.rpc("grl019_registrar_importacao", {
     p_id: id, p_arquivo: report.arquivo, p_total: report.totalArquivo,
@@ -160,14 +226,12 @@ export async function saveImport(report: Grl019Report, previousId: string | null
   if (error) throw error;
   const saved = data as { importedAt: string; keys: unknown; revision: string };
   if (typeof saved?.importedAt !== "string" || saved.keys === null) throw new Error("grl019_history_incomplete");
-  return { id, report, importedAt: saved.importedAt, keys: parseImportKeys(saved.keys, report),
+  const latest = { id, report, importedAt: saved.importedAt, keys: parseImportKeys(saved.keys, report),
     revision: requireRevision(saved.revision) };
-}
-
-export async function loadSharedPreferences(): Promise<ColumnPreference[] | null> {
-  const { data, error } = await supabase.from("grl019_preferencias").select("columns").eq("id", "shared").maybeSingle();
-  if (error) throw error;
-  return data ? sanitizePreferences(data.columns) : null;
+  if (previous && cached === previous && previous.revision === revision && previous.importId === previousId) {
+    cached = { ...previous, latest, importId: id, revision: latest.revision };
+  }
+  return latest;
 }
 
 export async function saveSharedPreferences(columns: ColumnPreference[]) {

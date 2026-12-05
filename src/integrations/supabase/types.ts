@@ -120,6 +120,7 @@ export type Database = {
           recebimentos: number
           report: string | null
           total_arquivo: number
+          validated_revision: number | null
         }
         ComputedFields: never
         Insert: {
@@ -131,6 +132,7 @@ export type Database = {
           recebimentos?: number
           report?: string | null
           total_arquivo?: number
+          validated_revision?: number | null
         }
         Update: {
           contract_keys?: Json
@@ -141,6 +143,7 @@ export type Database = {
           recebimentos?: number
           report?: string | null
           total_arquivo?: number
+          validated_revision?: number | null
         }
         Relationships: []
       }
@@ -201,7 +204,7 @@ export type Database = {
         Returns: Json
       }
       grl019_estornar: { Args: { p_id: string; p_revision: string }; Returns: Json }
-      grl019_data_revision: { Args: Record<PropertyKey, never>; Returns: string }
+      grl019_data_revision: { Args: Record<PropertyKey, never>; Returns: Json }
       grl019_is_team: { Args: Record<PropertyKey, never>; Returns: boolean }
       grl019_registrar_importacao: {
         Args: {

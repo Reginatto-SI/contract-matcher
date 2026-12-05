@@ -2,7 +2,7 @@ ALTER TABLE public.grl019_auth_state ADD COLUMN data_revision bigint NOT NULL DE
 --> statement-breakpoint
 ALTER TABLE public.grl019_contratos ADD COLUMN snapshot jsonb, ADD COLUMN company_scope text;
 --> statement-breakpoint
-ALTER TABLE public.grl019_imports ADD COLUMN contract_keys jsonb;
+ALTER TABLE public.grl019_imports ADD COLUMN contract_keys jsonb, ADD COLUMN validated_revision bigint;
 --> statement-breakpoint
 ALTER TABLE public.grl019_conciliacoes ADD COLUMN request_hash text;
 --> statement-breakpoint
@@ -124,10 +124,15 @@ GRANT EXECUTE ON FUNCTION public.grl019_rotate_team_sessions(uuid), public.grl01
 --> statement-breakpoint
 
 CREATE FUNCTION public.grl019_data_revision()
-RETURNS text LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
 BEGIN
   IF NOT public.grl019_is_team() THEN RAISE EXCEPTION 'grl019_forbidden'; END IF;
-  RETURN (SELECT data_revision::text FROM public.grl019_auth_state WHERE id = 1);
+  RETURN jsonb_build_object(
+    'revision', (SELECT data_revision::text FROM public.grl019_auth_state WHERE id = 1),
+    'importId', (SELECT id FROM public.grl019_imports WHERE report IS NOT NULL ORDER BY imported_at DESC, id DESC LIMIT 1),
+    'sessionId', auth.jwt()->>'session_id',
+    'preferences', (SELECT columns FROM public.grl019_preferencias WHERE id = 'shared')
+  );
 END
 $$;
 --> statement-breakpoint
@@ -179,6 +184,16 @@ CREATE FUNCTION grl019_private.source_contracts(p_report jsonb)
 RETURNS TABLE (pos bigint, contract text, number text, company text, name text, code text, owner text,
                currency text, cents bigint, trading text, linked text)
 LANGUAGE sql STABLE SET search_path = pg_catalog AS $$
+  WITH headers AS MATERIALIZED (
+    SELECT grl019_private.norm(col->>'label') AS label, coalesce(col->>'key', col->>'label') AS key, ord - 1 AS pos
+    FROM jsonb_array_elements(p_report->'columns') WITH ORDINALITY AS cols(col, ord)
+  ), layout AS (
+    SELECT count(*) AS width, array_agg(key) FILTER (WHERE key IS NOT NULL) AS keys,
+      jsonb_object_agg(label, CASE WHEN p_report->>'originalEncoding' = 'columns' THEN pos::text ELSE key END) FILTER (WHERE label IN
+        ('CONTRATO', 'COD.EMPRESA', 'EMPRESA', 'MOEDA', 'VALOR NEGOCIAÇÃO', 'CONTRATO VINCULADO', 'CLIFOR CONTR. VINCULADO',
+         'COD.CLIFOR', 'CPF/CNPJ', 'NOME/RAZÃO SOCIAL', 'TP FATURAMENTO')) AS lookup
+    FROM headers
+  )
   SELECT ord, displayed.contract, grl019_private.number(a.raw_contract), a.company, grl019_private.norm(a.company),
     grl019_private.number(fields->>'COD.EMPRESA'),
     format('[%s,%s,%s]', to_json(grl019_private.norm(a.owner_code)), to_json(regexp_replace(a.cpf, '[^0-9]', '', 'g')),
@@ -186,16 +201,13 @@ LANGUAGE sql STABLE SET search_path = pg_catalog AS $$
     grl019_private.currency(fields->>'MOEDA'), grl019_private.aj(fields->'VALOR NEGOCIAÇÃO'),
     nullif(btrim(replace(coalesce(fields->>'CLIFOR CONTR. VINCULADO', ''), chr(160), ' ')), ''), displayed.linked
   FROM jsonb_array_elements(p_report->'contratos') WITH ORDINALITY AS rows(row_value, ord)
+  CROSS JOIN layout
+  CROSS JOIN LATERAL (SELECT row_value->'original' AS source) raw
   CROSS JOIN LATERAL (
-    SELECT jsonb_object_agg(grl019_private.norm(key), value) AS fields
-    FROM jsonb_each(CASE WHEN jsonb_typeof(row_value->'original') = 'object' THEN row_value->'original' ELSE '{}'::jsonb END)
-    HAVING count(*) FILTER (WHERE grl019_private.norm(key) IN
-      ('CONTRATO', 'COD.EMPRESA', 'EMPRESA', 'MOEDA', 'VALOR NEGOCIAÇÃO', 'CONTRATO VINCULADO', 'CLIFOR CONTR. VINCULADO',
-       'COD.CLIFOR', 'CPF/CNPJ', 'NOME/RAZÃO SOCIAL', 'TP FATURAMENTO')) =
-      count(DISTINCT grl019_private.norm(key)) FILTER (WHERE grl019_private.norm(key) IN
-      ('CONTRATO', 'COD.EMPRESA', 'EMPRESA', 'MOEDA', 'VALOR NEGOCIAÇÃO', 'CONTRATO VINCULADO', 'CLIFOR CONTR. VINCULADO',
-       'COD.CLIFOR', 'CPF/CNPJ', 'NOME/RAZÃO SOCIAL', 'TP FATURAMENTO'))
-  ) raw
+    SELECT jsonb_object_agg(label, CASE WHEN p_report->>'originalEncoding' = 'columns'
+      THEN source->(key::int) ELSE source->key END) AS fields
+    FROM jsonb_each_text(layout.lookup) mapping(label, key)
+  ) selected
   CROSS JOIN LATERAL (
     SELECT btrim(replace(coalesce(fields->>'CONTRATO', ''), chr(160), ' ')) AS raw_contract,
       btrim(replace(coalesce(fields->>'CONTRATO VINCULADO', ''), chr(160), ' ')) AS raw_linked,
@@ -211,7 +223,10 @@ LANGUAGE sql STABLE SET search_path = pg_catalog AS $$
                 AND grl019_private.number(row_value->>'contratoVinculado') = grl019_private.number(a.raw_linked)
            THEN row_value->>'contratoVinculado' ELSE a.raw_linked END AS linked
   ) displayed
-  WHERE grl019_private.norm(fields->>'TP FATURAMENTO') LIKE 'RECEB%'
+  WHERE CASE WHEN p_report->>'originalEncoding' = 'columns' THEN
+          CASE WHEN jsonb_typeof(source) = 'array' THEN jsonb_array_length(source) = layout.width ELSE false END
+        ELSE jsonb_typeof(source) = 'object' AND source - layout.keys = '{}'::jsonb END
+    AND grl019_private.norm(fields->>'TP FATURAMENTO') LIKE 'RECEB%'
 $$;
 --> statement-breakpoint
 
@@ -245,13 +260,8 @@ DECLARE
   v_existing public.grl019_imports%ROWTYPE;
   v_report jsonb;
   v_keys jsonb;
+  v_reuse boolean;
   v_at timestamptz;
-  r record;
-  v_matches text[];
-  v_key text;
-  v_codes text[];
-  v_code text;
-  v_scope text;
 BEGIN
   PERFORM pg_advisory_xact_lock(19019, 1);
   IF NOT public.grl019_is_team() THEN RAISE EXCEPTION 'grl019_forbidden'; END IF;
@@ -271,144 +281,174 @@ BEGIN
     RAISE EXCEPTION 'grl019_history_changed';
   END IF;
   IF p_previous_import_id IS DISTINCT FROM v_latest.id THEN RAISE EXCEPTION 'grl019_stale_import'; END IF;
-  v_report := p_report::jsonb;
-  IF p_id IS NULL OR p_arquivo IS NULL OR p_total IS NULL OR p_recebimentos IS NULL OR p_expedicoes IS NULL
-    OR p_total < 0 OR p_recebimentos < 0 OR p_expedicoes < 0 OR p_total::bigint <> p_recebimentos::bigint + p_expedicoes
-    OR jsonb_typeof(v_report->'columns') IS DISTINCT FROM 'array'
-    OR jsonb_typeof(v_report->'contratos') IS DISTINCT FROM 'array' THEN RAISE EXCEPTION 'grl019_invalid_import'; END IF;
-  IF jsonb_array_length(v_report->'contratos') <> p_recebimentos OR EXISTS (
-    SELECT 1 FROM jsonb_array_elements(v_report->'columns') col
-    WHERE grl019_private.norm(col->>'label') IN
-      ('CONTRATO', 'COD.EMPRESA', 'EMPRESA', 'MOEDA', 'VALOR NEGOCIAÇÃO', 'CONTRATO VINCULADO', 'CLIFOR CONTR. VINCULADO',
-       'COD.CLIFOR', 'CPF/CNPJ', 'NOME/RAZÃO SOCIAL', 'TP FATURAMENTO')
-    GROUP BY grl019_private.norm(col->>'label') HAVING count(*) > 1
-  ) THEN RAISE EXCEPTION 'grl019_invalid_import'; END IF;
+  IF p_id IS NULL THEN RAISE EXCEPTION 'grl019_invalid_import'; END IF;
+  v_reuse := v_latest.contract_keys IS NOT NULL AND p_revision = v_latest.validated_revision::text
+    AND p_arquivo = v_latest.arquivo AND p_total = v_latest.total_arquivo AND p_recebimentos = v_latest.recebimentos
+    AND p_expedicoes = v_latest.expedicoes AND p_report = v_latest.report;
+  IF v_reuse IS TRUE THEN
+    -- Mesmo conteúdo e mesma revisão: as validações do cadastro continuam válidas.
+    v_keys := v_latest.contract_keys;
+  ELSE
+    v_report := p_report::jsonb;
+    IF p_arquivo IS NULL OR p_total IS NULL OR p_recebimentos IS NULL OR p_expedicoes IS NULL
+      OR p_total < 0 OR p_recebimentos < 0 OR p_expedicoes < 0 OR p_total::bigint <> p_recebimentos::bigint + p_expedicoes
+      OR (v_report ? 'originalEncoding' AND v_report->>'originalEncoding' IS DISTINCT FROM 'columns')
+      OR jsonb_typeof(v_report->'columns') IS DISTINCT FROM 'array'
+      OR jsonb_typeof(v_report->'contratos') IS DISTINCT FROM 'array'
+      OR jsonb_typeof(v_report->'arquivo') IS DISTINCT FROM 'string' THEN RAISE EXCEPTION 'grl019_invalid_import'; END IF;
+    IF jsonb_array_length(v_report->'contratos') <> p_recebimentos OR EXISTS (
+      SELECT 1 FROM jsonb_array_elements(v_report->'columns') col
+      WHERE grl019_private.norm(col->>'label') IN
+        ('CONTRATO', 'COD.EMPRESA', 'EMPRESA', 'MOEDA', 'VALOR NEGOCIAÇÃO', 'CONTRATO VINCULADO', 'CLIFOR CONTR. VINCULADO',
+         'COD.CLIFOR', 'CPF/CNPJ', 'NOME/RAZÃO SOCIAL', 'TP FATURAMENTO')
+      GROUP BY grl019_private.norm(col->>'label') HAVING count(*) > 1
+    ) OR EXISTS (
+      SELECT 1 FROM jsonb_array_elements(v_report->'columns') col
+      CROSS JOIN LATERAL (SELECT grl019_private.norm(col->>'label') AS label,
+        grl019_private.norm(coalesce(col->>'key', col->>'label')) AS key) names
+      WHERE names.label <> names.key AND (names.label IN
+        ('CONTRATO', 'COD.EMPRESA', 'EMPRESA', 'MOEDA', 'VALOR NEGOCIAÇÃO', 'CONTRATO VINCULADO', 'CLIFOR CONTR. VINCULADO',
+         'COD.CLIFOR', 'CPF/CNPJ', 'NOME/RAZÃO SOCIAL', 'TP FATURAMENTO') OR names.key IN
+        ('CONTRATO', 'COD.EMPRESA', 'EMPRESA', 'MOEDA', 'VALOR NEGOCIAÇÃO', 'CONTRATO VINCULADO', 'CLIFOR CONTR. VINCULADO',
+         'COD.CLIFOR', 'CPF/CNPJ', 'NOME/RAZÃO SOCIAL', 'TP FATURAMENTO'))
+    ) OR (v_report->>'originalEncoding' = 'columns' AND EXISTS (
+      SELECT 1 FROM jsonb_array_elements(v_report->'columns') col
+      GROUP BY col->>'key' HAVING count(*) > 1 OR bool_or(jsonb_typeof(col->'key') IS DISTINCT FROM 'string')
+    )) THEN RAISE EXCEPTION 'grl019_invalid_import'; END IF;
 
-  CREATE TEMP TABLE grl019_input ON COMMIT DROP AS
-    SELECT s.*, NULL::text AS key, NULL::text AS company_scope,
-      jsonb_build_object('contract', s.contract, 'company', s.company, 'companyCode', s.code, 'identity', s.owner,
-        'currency', s.currency, 'negotiatedCents', s.cents, 'linkedContract', s.linked, 'trading', s.trading) AS snapshot
-    FROM grl019_private.source_contracts(v_report) s;
-  CREATE INDEX ON pg_temp.grl019_input (number);
-
-  IF EXISTS (SELECT 1 FROM public.grl019_conciliacoes WHERE reversed_at IS NULL
-    AND jsonb_typeof(allocations) IS DISTINCT FROM 'array') THEN RAISE EXCEPTION 'grl019_history_incomplete'; END IF;
-  IF EXISTS (
-    SELECT 1 FROM public.grl019_conciliacoes h
-    WHERE h.reversed_at IS NULL AND (h.received_cents <= 0 OR NOT EXISTS (
-      SELECT 1 FROM jsonb_array_elements(h.allocations) item
-      HAVING count(*) > 0
-        AND bool_and(coalesce(item->>'units' ~ '^[1-9][0-9]{0,15}$' AND item->>'brlCents' ~ '^[1-9][0-9]{0,15}$', false))
-        AND sum(CASE WHEN item->>'brlCents' ~ '^[1-9][0-9]{0,15}$' THEN (item->>'brlCents')::numeric END) = h.received_cents
-    ))
-  ) THEN RAISE EXCEPTION 'grl019_history_incomplete'; END IF;
-
-  -- Mantém todas as chaves anteriores e confronta o último cadastro com os snapshots ativos.
-  -- O relatório legado vigente fornece identidade/AS quando ainda não existiam no cadastro.
-  CREATE TEMP TABLE grl019_prior ON COMMIT DROP AS
-  WITH legacy AS (
-    SELECT l.*, count(*) OVER (PARTITION BY l.number, l.name) AS matching_rows
-    FROM grl019_private.source_contracts(v_latest.report::jsonb) l
-  ), official AS (
-    SELECT c.key, c.contract, c.company, coalesce(c.snapshot->>'companyCode', l.code, '') AS code,
-      coalesce(c.snapshot, jsonb_strip_nulls(jsonb_build_object(
-        'contract', c.contract, 'currency', c.currency, 'trading', c.trading,
-        'negotiatedCents', CASE WHEN c.currency = 'USD' THEN c.negotiated_units / 10000 ELSE c.negotiated_units END,
-        'identity', l.owner, 'linkedContract', l.linked
-      ))) AS snapshot
-    FROM public.grl019_contratos c
-    LEFT JOIN legacy l ON c.snapshot IS NULL AND c.import_id = v_latest.id AND l.matching_rows = 1
-      AND l.number = grl019_private.number(c.contract) AND l.name = grl019_private.norm(c.company)
-  ), snapshots AS (
-    SELECT key, contract, company, code, snapshot FROM official
-    UNION
-    SELECT data->>'key', data->>'contract', data->>'company', coalesce(data->>'companyCode', ''), data
-    FROM public.grl019_conciliacoes h
-    CROSS JOIN LATERAL jsonb_array_elements(h.allocations) item
-    CROSS JOIN LATERAL (SELECT item->'contract' AS data) a
-    WHERE h.reversed_at IS NULL
-  )
-  SELECT key, grl019_private.number(contract) AS number, grl019_private.norm(company) AS name,
-    grl019_private.number(code) AS code, snapshot FROM snapshots;
-  IF EXISTS (SELECT 1 FROM pg_temp.grl019_prior WHERE key IS NULL OR key = '' OR number = '') THEN
-    RAISE EXCEPTION 'grl019_history_incomplete';
-  END IF;
-  CREATE INDEX ON pg_temp.grl019_prior (number);
-  CREATE INDEX ON pg_temp.grl019_prior (key);
-  CREATE INDEX ON pg_temp.grl019_prior (name);
-  CREATE INDEX ON pg_temp.grl019_input (name);
-
-  FOR r IN SELECT * FROM pg_temp.grl019_input WHERE number <> '' AND (name <> '' OR code <> '')
-    AND currency IS NOT NULL AND cents IS NOT NULL
-    AND cents <= CASE WHEN currency = 'USD' THEN 900719925474 ELSE 9007199254740991 END
-    AND grl019_private.norm(trading) !~ '^([-—–]+|0*)$'
-  LOOP
-    IF EXISTS (SELECT 1 FROM pg_temp.grl019_input peer WHERE peer.pos <> r.pos AND peer.number = r.number
-      AND grl019_private.same_company(r.code, r.name, peer.code, peer.name)) THEN CONTINUE; END IF;
-
-    SELECT array_agg(DISTINCT prior.key) INTO v_matches FROM pg_temp.grl019_prior prior WHERE prior.number = r.number
-      AND grl019_private.same_company(r.code, r.name, prior.code, prior.name);
-    IF cardinality(v_matches) > 1 THEN CONTINUE; END IF;
-    v_key := v_matches[1];
-
-    -- Sem código em um dos lados, não cria um saldo novo quando a chave anterior ainda pode ser a mesma.
-    IF EXISTS (
-      SELECT 1 FROM pg_temp.grl019_prior prior WHERE prior.number = r.number AND prior.key IS DISTINCT FROM v_key
-        AND (r.code = '' OR prior.code = '' OR (v_key IS NULL AND r.name = prior.name))
-        AND (
-          SELECT count(*) FROM pg_temp.grl019_input peer WHERE peer.number = r.number
-            AND grl019_private.same_company(peer.code, peer.name, prior.code, prior.name)
-            AND grl019_private.agrees(prior.snapshot, peer.snapshot)
-        ) <> 1
-    ) THEN CONTINUE; END IF;
-
-    IF v_key IS NOT NULL AND EXISTS (
-      SELECT 1 FROM pg_temp.grl019_prior prior WHERE prior.key = v_key
-        AND (grl019_private.agrees(prior.snapshot, r.snapshot) IS NOT TRUE
-             OR (r.code <> '' AND prior.code <> '' AND prior.code <> r.code)
-             OR EXISTS (SELECT 1 FROM pg_temp.grl019_input peer WHERE peer.pos <> r.pos AND peer.number = prior.number
-               AND grl019_private.same_company(peer.code, peer.name, prior.code, prior.name)))
-    ) THEN CONTINUE; END IF;
-
-    SELECT array_agg(DISTINCT code) INTO v_codes FROM pg_temp.grl019_prior WHERE key = v_key AND code <> '';
-    IF cardinality(v_codes) > 1 THEN CONTINUE; END IF;
-    v_code := coalesce(nullif(r.code, ''), v_codes[1], '');
-    IF v_code = '' THEN
-      SELECT array_agg(DISTINCT code) INTO v_codes FROM (
-        SELECT code FROM pg_temp.grl019_input WHERE name = r.name AND code <> ''
-        UNION SELECT code FROM pg_temp.grl019_prior WHERE name = r.name AND code <> ''
-      ) scopes;
-      IF cardinality(v_codes) > 1 THEN CONTINUE; END IF;
-    ELSE
-      v_codes := ARRAY[v_code];
+    CREATE TEMP TABLE grl019_input ON COMMIT DROP AS
+      SELECT s.*, NULL::text AS key, NULL::text AS company_scope,
+        jsonb_build_object('contract', s.contract, 'company', s.company, 'companyCode', s.code, 'identity', s.owner,
+          'currency', s.currency, 'negotiatedCents', s.cents, 'linkedContract', s.linked, 'trading', s.trading) AS snapshot
+      FROM grl019_private.source_contracts(v_report) s;
+    IF v_report->>'originalEncoding' = 'columns' AND (SELECT count(*) FROM pg_temp.grl019_input) <> p_recebimentos THEN
+      RAISE EXCEPTION 'grl019_invalid_import';
     END IF;
+    CREATE INDEX ON pg_temp.grl019_input (number);
 
-    v_scope := CASE WHEN v_codes[1] IS NOT NULL THEN 'code:' || v_codes[1] ELSE 'name:' || r.name END;
-    v_key := coalesce(v_key, format('[%s,%s,%s]', to_json(CASE WHEN r.code <> '' THEN 'code' ELSE 'name' END),
-      to_json(CASE WHEN r.code <> '' THEN r.code ELSE r.name END), to_json(grl019_private.norm(r.contract))));
-    UPDATE pg_temp.grl019_input SET key = v_key, company_scope = v_scope,
-      snapshot = r.snapshot || jsonb_build_object('key', v_key, 'companyCode', coalesce(v_codes[1], v_code)) WHERE pos = r.pos;
-  END LOOP;
+    IF EXISTS (SELECT 1 FROM public.grl019_conciliacoes WHERE reversed_at IS NULL
+      AND jsonb_typeof(allocations) IS DISTINCT FROM 'array') THEN RAISE EXCEPTION 'grl019_history_incomplete'; END IF;
+    IF EXISTS (
+      SELECT 1 FROM public.grl019_conciliacoes h
+      WHERE h.reversed_at IS NULL AND (h.received_cents <= 0 OR NOT EXISTS (
+        SELECT 1 FROM jsonb_array_elements(h.allocations) item
+        HAVING count(*) > 0
+          AND bool_and(coalesce(item->>'units' ~ '^[1-9][0-9]{0,15}$' AND item->>'brlCents' ~ '^[1-9][0-9]{0,15}$', false))
+          AND sum(CASE WHEN item->>'brlCents' ~ '^[1-9][0-9]{0,15}$' THEN (item->>'brlCents')::numeric END) = h.received_cents
+      ))
+    ) THEN RAISE EXCEPTION 'grl019_history_incomplete'; END IF;
 
-  -- Uma chave resolvida por mais de uma linha jamais fica elegível.
-  UPDATE pg_temp.grl019_input SET key = NULL WHERE key IN (
-    SELECT key FROM pg_temp.grl019_input WHERE key IS NOT NULL GROUP BY key HAVING count(*) > 1
-  );
-  SELECT coalesce(jsonb_agg(input.key ORDER BY pos), '[]'::jsonb) INTO v_keys
-    FROM generate_series(1, p_recebimentos) pos LEFT JOIN pg_temp.grl019_input input USING (pos);
+    -- Mantém todas as chaves anteriores e confronta o último cadastro com os snapshots ativos.
+    -- O relatório legado vigente fornece identidade/AS quando ainda não existiam no cadastro.
+    CREATE TEMP TABLE grl019_prior ON COMMIT DROP AS
+    WITH legacy AS (
+      SELECT l.*, count(*) OVER (PARTITION BY l.number, l.name) AS matching_rows
+      FROM grl019_private.source_contracts(CASE WHEN v_latest.contract_keys IS NULL THEN v_latest.report::jsonb END) l
+    ), official AS (
+      SELECT c.key, c.contract, c.company, coalesce(c.snapshot->>'companyCode', l.code, '') AS code,
+        coalesce(c.snapshot, jsonb_strip_nulls(jsonb_build_object(
+          'contract', c.contract, 'currency', c.currency, 'trading', c.trading,
+          'negotiatedCents', CASE WHEN c.currency = 'USD' THEN c.negotiated_units / 10000 ELSE c.negotiated_units END,
+          'identity', l.owner, 'linkedContract', l.linked
+        ))) AS snapshot
+      FROM public.grl019_contratos c
+      LEFT JOIN legacy l ON c.snapshot IS NULL AND c.import_id = v_latest.id AND l.matching_rows = 1
+        AND l.number = grl019_private.number(c.contract) AND l.name = grl019_private.norm(c.company)
+    ), snapshots AS (
+      SELECT key, contract, company, code, snapshot FROM official
+      UNION
+      SELECT data->>'key', data->>'contract', data->>'company', coalesce(data->>'companyCode', ''), data
+      FROM public.grl019_conciliacoes h
+      CROSS JOIN LATERAL jsonb_array_elements(h.allocations) item
+      CROSS JOIN LATERAL (SELECT item->'contract' AS data) a
+      WHERE h.reversed_at IS NULL
+    )
+    SELECT key, grl019_private.number(contract) AS number, grl019_private.norm(company) AS name,
+      grl019_private.number(code) AS code, snapshot FROM snapshots;
+    IF EXISTS (SELECT 1 FROM pg_temp.grl019_prior WHERE key IS NULL OR key = '' OR number = '') THEN
+      RAISE EXCEPTION 'grl019_history_incomplete';
+    END IF;
+    CREATE INDEX ON pg_temp.grl019_prior (number);
+    CREATE INDEX ON pg_temp.grl019_prior (key);
+    ANALYZE pg_temp.grl019_input;
+    ANALYZE pg_temp.grl019_prior;
+
+    WITH scoped_codes AS MATERIALIZED (
+      SELECT name, min(code) AS code, count(DISTINCT code) AS total
+      FROM (
+        SELECT name, code FROM pg_temp.grl019_input WHERE code <> ''
+        UNION ALL SELECT name, code FROM pg_temp.grl019_prior WHERE code <> ''
+      ) names GROUP BY name
+    ), prior_codes AS (
+      SELECT key, min(code) AS code, count(DISTINCT code) AS total
+      FROM pg_temp.grl019_prior WHERE code <> '' GROUP BY key
+    ), matches AS (
+      SELECT i.pos, min(p.key) AS previous_key
+      FROM pg_temp.grl019_input i
+      LEFT JOIN pg_temp.grl019_prior p ON p.number = i.number
+        AND grl019_private.same_company(i.code, i.name, p.code, p.name)
+      WHERE i.number <> '' AND (i.name <> '' OR i.code <> '') AND i.currency IS NOT NULL AND i.cents IS NOT NULL
+        AND i.cents <= CASE WHEN i.currency = 'USD' THEN 900719925474 ELSE 9007199254740991 END
+        AND grl019_private.norm(i.trading) !~ '^([-—–]+|0*)$'
+        AND NOT EXISTS (SELECT 1 FROM pg_temp.grl019_input peer WHERE peer.pos <> i.pos AND peer.number = i.number
+          AND grl019_private.same_company(i.code, i.name, peer.code, peer.name))
+      GROUP BY i.pos HAVING count(DISTINCT p.key) <= 1
+    ), eligible AS (
+      SELECT i.pos, i.snapshot, i.name,
+        coalesce(m.previous_key, format('[%s,%s,%s]',
+          to_json(CASE WHEN i.code <> '' THEN 'code' ELSE 'name' END),
+          to_json(CASE WHEN i.code <> '' THEN i.code ELSE i.name END), to_json(grl019_private.norm(i.contract)))) AS key,
+        coalesce(nullif(i.code, ''), pc.code, sc.code, '') AS code
+      FROM pg_temp.grl019_input i
+      JOIN matches m ON m.pos = i.pos
+      LEFT JOIN prior_codes pc ON pc.key = m.previous_key
+      LEFT JOIN scoped_codes sc ON sc.name = i.name AND i.code = '' AND pc.code IS NULL
+      WHERE coalesce(pc.total, 0) <= 1 AND coalesce(sc.total, 0) <= 1
+        -- Sem código em um dos lados, só admite a chave se a outra identidade tiver associação inequívoca.
+        AND NOT EXISTS (
+          SELECT 1 FROM pg_temp.grl019_prior p WHERE p.number = i.number AND p.key IS DISTINCT FROM m.previous_key
+            AND (i.code = '' OR p.code = '' OR (m.previous_key IS NULL AND i.name = p.name))
+            AND (SELECT count(*) FROM pg_temp.grl019_input peer WHERE peer.number = i.number
+              AND grl019_private.same_company(peer.code, peer.name, p.code, p.name)
+              AND grl019_private.agrees(p.snapshot, peer.snapshot)) <> 1
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM pg_temp.grl019_prior p WHERE p.key = m.previous_key
+            AND (grl019_private.agrees(p.snapshot, i.snapshot) IS NOT TRUE
+              OR (i.code <> '' AND p.code <> '' AND p.code <> i.code)
+              OR EXISTS (SELECT 1 FROM pg_temp.grl019_input peer WHERE peer.pos <> i.pos AND peer.number = p.number
+                AND grl019_private.same_company(peer.code, peer.name, p.code, p.name)))
+        )
+    ), resolved AS (
+      SELECT eligible.*, count(*) OVER (PARTITION BY key) AS occurrences FROM eligible
+    )
+    UPDATE pg_temp.grl019_input input SET key = r.key,
+      company_scope = CASE WHEN r.code <> '' THEN 'code:' || r.code ELSE 'name:' || r.name END,
+      snapshot = r.snapshot || jsonb_build_object('key', r.key, 'companyCode', r.code)
+    FROM resolved r WHERE input.pos = r.pos AND r.occurrences = 1;
+    SELECT coalesce(jsonb_object_agg(key, pos - 1), '{}'::jsonb) INTO v_keys
+      FROM pg_temp.grl019_input WHERE key IS NOT NULL;
+  END IF;
   v_at := clock_timestamp();
-  INSERT INTO public.grl019_imports (id, arquivo, imported_at, total_arquivo, recebimentos, expedicoes, report, contract_keys)
-    VALUES (p_id, left(p_arquivo, 300), v_at, p_total, p_recebimentos, p_expedicoes, p_report, v_keys);
-  UPDATE public.grl019_imports SET report = NULL WHERE id <> p_id AND report IS NOT NULL;
+  INSERT INTO public.grl019_imports (id, arquivo, imported_at, total_arquivo, recebimentos, expedicoes, report,
+    contract_keys, validated_revision)
+    VALUES (p_id, left(p_arquivo, 300), v_at, p_total, p_recebimentos, p_expedicoes, p_report, v_keys, p_revision::bigint + 1);
+  -- As importações antigas preservam seus metadados. O conteúdo e a lista vigentes são substituídos juntos.
+  UPDATE public.grl019_imports SET report = NULL, contract_keys = NULL WHERE id = v_latest.id;
 
-  INSERT INTO public.grl019_contratos (key, contract, company, currency, negotiated_units, trading, import_id, updated_at, snapshot, company_scope)
-  SELECT key, contract, company, currency, cents * CASE WHEN currency = 'USD' THEN 10000 ELSE 1 END,
-    trading, p_id, v_at, snapshot, company_scope FROM pg_temp.grl019_input WHERE key IS NOT NULL
-  ON CONFLICT (key) DO UPDATE SET contract = excluded.contract, company = excluded.company, currency = excluded.currency,
-    negotiated_units = excluded.negotiated_units, trading = excluded.trading, import_id = excluded.import_id,
-    updated_at = excluded.updated_at, snapshot = excluded.snapshot, company_scope = excluded.company_scope;
+  IF v_reuse IS NOT TRUE THEN
+    INSERT INTO public.grl019_contratos (key, contract, company, currency, negotiated_units, trading,
+      import_id, updated_at, snapshot, company_scope)
+    SELECT i.key, i.contract, i.company, i.currency, i.cents * CASE WHEN i.currency = 'USD' THEN 10000 ELSE 1 END,
+      i.trading, p_id, v_at, i.snapshot, i.company_scope
+    FROM pg_temp.grl019_input i LEFT JOIN public.grl019_contratos c ON c.key = i.key
+    WHERE i.key IS NOT NULL AND (c.snapshot, c.company_scope) IS DISTINCT FROM (i.snapshot, i.company_scope)
+    ON CONFLICT (key) DO UPDATE SET contract = excluded.contract, company = excluded.company, currency = excluded.currency,
+      negotiated_units = excluded.negotiated_units, trading = excluded.trading, import_id = excluded.import_id,
+      updated_at = excluded.updated_at, snapshot = excluded.snapshot, company_scope = excluded.company_scope;
+    DROP TABLE pg_temp.grl019_input, pg_temp.grl019_prior;
+  END IF;
   UPDATE public.grl019_auth_state SET data_revision = data_revision + 1 WHERE id = 1;
-  DROP TABLE pg_temp.grl019_input, pg_temp.grl019_prior;
   RETURN jsonb_build_object('importedAt', v_at, 'keys', v_keys, 'revision', (p_revision::bigint + 1)::text);
 END
 $$;
@@ -418,12 +458,16 @@ CREATE FUNCTION public.grl019_confirmar(p_id text, p_received_cents bigint, p_al
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE
   v_existing public.grl019_conciliacoes%ROWTYPE;
+  v_latest_id uuid;
   c public.grl019_contratos%ROWTYPE;
   r record;
   v_hash text;
   v_company text;
   v_trading text;
-  v_key text;
+  v_members jsonb;
+  v_requested text[];
+  v_contains jsonb[];
+  v_balances jsonb;
   v_sum numeric := 0;
   v_paid numeric;
   v_balance numeric;
@@ -455,15 +499,28 @@ BEGIN
   IF p_revision IS DISTINCT FROM (SELECT data_revision::text FROM public.grl019_auth_state WHERE id = 1) THEN
     RAISE EXCEPTION 'grl019_history_changed';
   END IF;
-  IF p_import_id IS NULL OR p_import_id IS DISTINCT FROM (
-    SELECT id FROM public.grl019_imports WHERE report IS NOT NULL ORDER BY imported_at DESC, id DESC LIMIT 1
-  ) THEN RAISE EXCEPTION 'grl019_stale_import'; END IF;
+  SELECT id, contract_keys INTO v_latest_id, v_members FROM public.grl019_imports
+    WHERE report IS NOT NULL ORDER BY imported_at DESC, id DESC LIMIT 1;
+  IF p_import_id IS NULL OR p_import_id IS DISTINCT FROM v_latest_id THEN RAISE EXCEPTION 'grl019_stale_import'; END IF;
+
+  SELECT array_agg(key), array_agg(jsonb_build_array(jsonb_build_object('contract', jsonb_build_object('key', key))))
+    INTO v_requested, v_contains
+    FROM (SELECT DISTINCT a->>'key' AS key FROM jsonb_array_elements(p_allocations) a) requested;
+  IF array_position(v_requested, NULL) IS NOT NULL OR '' = ANY(v_requested)
+    OR cardinality(v_requested) <> jsonb_array_length(p_allocations) THEN RAISE EXCEPTION 'grl019_invalid_payload'; END IF;
+  IF v_members IS NULL OR NOT (v_members ?& v_requested) THEN RAISE EXCEPTION 'grl019_contract_unavailable'; END IF;
+
+  SELECT jsonb_object_agg(key, paid) INTO v_balances FROM (
+    SELECT item->'contract'->>'key' AS key, sum((item->>'units')::numeric) AS paid
+    FROM public.grl019_conciliacoes h CROSS JOIN LATERAL jsonb_array_elements(h.allocations) item
+    WHERE h.reversed_at IS NULL AND h.allocations @> ANY(v_contains)
+      AND item->'contract'->>'key' = ANY(v_requested)
+    GROUP BY 1
+  ) paid_per_key;
 
   FOR r IN SELECT a->>'key' AS k, a FROM jsonb_array_elements(p_allocations) a ORDER BY 1 LOOP
-    IF r.k IS NULL OR r.k = '' OR r.k = v_key THEN RAISE EXCEPTION 'grl019_invalid_payload'; END IF;
-    v_key := r.k;
     SELECT * INTO c FROM public.grl019_contratos WHERE key = r.k;
-    IF NOT FOUND OR c.import_id <> p_import_id OR c.snapshot IS NULL OR c.company_scope IS NULL THEN
+    IF NOT FOUND OR c.snapshot IS NULL OR c.company_scope IS NULL THEN
       RAISE EXCEPTION 'grl019_contract_unavailable';
     END IF;
     IF v_company IS NOT NULL AND c.company_scope <> v_company THEN RAISE EXCEPTION 'grl019_company_mismatch'; END IF;
@@ -483,11 +540,7 @@ BEGIN
       RAISE EXCEPTION 'grl019_invalid_amount';
     END IF;
 
-    SELECT coalesce(sum((item->>'units')::numeric), 0) INTO v_paid
-      FROM public.grl019_conciliacoes h CROSS JOIN LATERAL jsonb_array_elements(h.allocations) item
-      WHERE h.reversed_at IS NULL
-        AND h.allocations @> jsonb_build_array(jsonb_build_object('contract', jsonb_build_object('key', c.key)))
-        AND item->'contract'->>'key' = c.key;
+    v_paid := coalesce((v_balances->>r.k)::numeric, 0);
     v_balance := c.negotiated_units - v_paid;
     IF v_units > v_balance THEN RAISE EXCEPTION 'grl019_insufficient_balance'; END IF;
     IF c.currency = 'BRL' THEN
