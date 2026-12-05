@@ -203,7 +203,7 @@ Interface
 
 Pendências
 - Isolamento por cooperativa é lógico (chave do contrato inclui a cooperativa); não há perfis por cooperativa, por decisão de equipe única.
-- Fase 4 (exportação Excel) não iniciada.
+- A exportação Excel foi implementada depois, conforme a seção 11.
 
 
 ### Refinamento de segurança da Fase 3
@@ -243,3 +243,15 @@ A migration `0002_grl019_hardening` e a atualização de `team-login` estão pre
 1. Em uma janela combinada, aplicar a migration incremental e usar o frontend e a função Edge desta revisão. As RPCs antigas perdem acesso e as sessões anteriores ficam revogadas assim que a migration entra em vigor.
 2. Preparar uma geração inédita em formato UUID para `TEAM_PASSWORD_VERSION`. No procedimento de ativação ou troca de senha, executar `grl019_rotate_team_sessions(uuid)` com essa geração por um operador autorizado. Atualizar `TEAM_PASSWORD_VERSION` e `TEAM_PASSWORD` nos segredos da função Edge. A versão tem uso único por troca. Ativar primeiro a nova geração no banco revoga as sessões anteriores antes de qualquer novo login; durante a atualização dos segredos, a função recusa a geração antiga. Preservar a credencial interna existente da conta compartilhada.
 3. Homologar o login, a rejeição da sessão antiga e a recuperação do histórico. Reimportar o GRL019 vigente para validar o cadastro antes da primeira confirmação com a versão nova. Validar importação, confirmação, estorno, concorrência e preferências no Preview autorizado antes de avançar para a Fase 4.
+
+## 11. Fase 4 — Proposta inicial de exportação Excel
+
+O operador pode baixar a última conciliação confirmada ou abrir o Histórico para reexportar um registro ou consolidar uma seleção. O Histórico apresenta a soma bruta e a quantidade de conciliações selecionadas. Registros estornados ficam disponíveis para consulta. A exportação só é liberada para registros ativos de um histórico carregado por completo e após conferir a sessão e a revisão com o servidor. O download é gerado no navegador a partir dos snapshots e parcelas salvas. A imagem do extrato continua sendo encaminhada separadamente fora do sistema.
+
+- **Resumo por agricultor.** Cooperativa, trading/cliente, agricultor, quantidade de contratos distintos e valor bruto conciliado em reais. Mostra subtotais por cooperativa e trading, além do total geral. A identidade registrada, com código CLIFOR e CPF/CNPJ quando presentes, é usada para agrupamento. Se o snapshot só tiver o nome, a linha fica separada por contrato para evitar agrupar homônimos.
+- **Detalhamento dos contratos.** Identificador da conciliação, data de confirmação, cooperativa, trading, agricultor, contratos MX e vinculado, moeda, valor original AJ, PTAX usada, parcela na moeda contratual, valor bruto em reais e situação. Uma linha representa uma parcela confirmada. A PTAX em USD conserva até seis casas e as somas usam os centavos gravados. A situação indica a confirmação da análise.
+- **Identificação do agricultor.** O nome histórico tem prioridade nas duas abas. Quando faltar, a exportação pode usar o nome da coluna NOME/RAZÃO SOCIAL do GRL019 vigente já carregado. A linha precisa ter chave contratual aprovada e única, contrato MX e cooperativa compatíveis, além de código CLIFOR e CPF/CNPJ coincidentes com os identificadores registrados. A origem aparece com asterisco e legenda. Sem correspondência inequívoca, a planilha exibe o código CLIFOR ou a identificação disponível no snapshot. O resumo mantém o agrupamento financeiro por identidade histórica e usa essa identificação se os nomes recuperados para o mesmo grupo divergirem.
+- **Campos sujeitos à homologação.** O CPF/CNPJ participa apenas da conferência da identidade e do agrupamento. Sua inclusão no arquivo depende de homologação pelo financeiro. Produto e safra ficam fora da proposta, pois não compõem os snapshots. O complemento do nome é apenas visual e preserva snapshots, saldos, valores e PTAX históricos.
+- **Apresentação.** O arquivo `GRL019-conciliacoes-AAAA-MM-DD.xlsx` tem valores numéricos, datas no horário de Cuiabá, identificadores preservados como texto, filtros, cabeçalhos congelados e totais destacados. Valores em moeda contratual aparecem por parcela, com o total somente em reais.
+
+A proposta aguarda homologação do financeiro, incluindo os campos de identificação necessários ao repasse. [Excel demonstrativo com dados exclusivamente fictícios](../exemplos/GRL019-demonstrativo.xlsx)
