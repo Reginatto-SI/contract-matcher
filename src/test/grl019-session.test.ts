@@ -98,6 +98,15 @@ describe("distribuição temporária GRL019", () => {
   });
 });
 
+it("usa a chave aprovada para manter o saldo de um snapshot legado após a troca de nome", () => {
+  const original = contract("1", 100);
+  const draft = distribute(new Map([[original, null]]), makeAccounts([original], []), new Map(), 2000);
+  const renamed = contract("1", 100, "R$", "Cooperativa Renomeada", { code: "004" });
+  const key = draft.allocations[0].contract.key;
+  expect(makeAccounts([renamed], [payment(draft.allocations)], [], [key]).get(renamed))
+    .toMatchObject({ issue: null, paid: 2000, balance: 8000, companyKey: "code:4", snapshot: { key } });
+});
+
 it("converte centavos, valores de origem e taxas sem aceitar dígitos inválidos", () => {
   expect(parseAmountCents("1.234,56")).toBe(123456);
   expect(parseAmountCents("1.234")).toBe(123400);

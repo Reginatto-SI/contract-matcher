@@ -4,29 +4,33 @@ import { afterEach, expect, it, vi } from "vitest";
 import * as XLSX from "xlsx";
 import Grl019 from "@/pages/Grl019";
 import { GRL019_LAYOUT } from "@/lib/grl019/layout";
-import { readGrl019Report } from "@/lib/grl019/report";
+import { readGrl019Report, type Grl019Report } from "@/lib/grl019/report";
+import { makeAccounts, type Reconciliation } from "@/lib/grl019/session";
 import { preferenceKey } from "@/lib/grl019/table-view";
 
 // Servidor simulado em memória: o teste de frontend nunca chama o backend real.
 const cloud = vi.hoisted(() => ({ history: [] as { id: string; reversedAt?: string | null }[], clock: 0, failNext: false }));
 vi.mock("@/lib/grl019/history-store", () => ({
   cloudErrorMessage: () => "Falha simulada.",
-  loadHistory: async () => cloud.history.map((item) => ({ ...item })),
-  loadLatestImport: async () => null,
-  loadSharedPreferences: async () => null,
+  cloudNeedsReload: () => false,
+  loadCloudData: async () => ({ rows: cloud.history.map((item) => ({ ...item })), latest: null, shared: null, revision: "0" }),
   saveSharedPreferences: async () => undefined,
-  saveImport: async () => new Date(Date.UTC(2026, 0, 1)).toISOString(),
+  saveImport: async (report: Grl019Report) => {
+    const accounts = makeAccounts(report.contratos, cloud.history as Reconciliation[], report.columns);
+    return { id: "test-import", report, importedAt: new Date(Date.UTC(2026, 0, 1)).toISOString(), revision: "1",
+      keys: report.contratos.map((contract) => accounts.get(contract)?.snapshot?.key ?? null) };
+  },
   sessionIsValid: async () => true,
-  confirmOnServer: async (payment: { id: string }) => {
+  confirmOnServer: async (payment: Omit<Reconciliation, "confirmedAt">) => {
     if (cloud.failNext) { cloud.failNext = false; throw new Error("offline"); }
     const at = new Date(Date.UTC(2026, 0, 1, 0, 0, ++cloud.clock)).toISOString();
     if (!cloud.history.some(({ id }) => id === payment.id)) cloud.history.push({ ...payment, confirmedAt: at } as never);
-    return at;
+    return { confirmedAt: at, allocations: payment.allocations, reversedAt: null, revision: String(cloud.clock + 1) };
   },
   reverseOnServer: async (id: string) => {
     const item = cloud.history.find((payment) => payment.id === id)!;
     item.reversedAt = new Date(Date.UTC(2026, 0, 2)).toISOString();
-    return item.reversedAt;
+    return { reversedAt: item.reversedAt, revision: String(++cloud.clock + 1) };
   },
 }));
 

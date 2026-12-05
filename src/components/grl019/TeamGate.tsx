@@ -17,19 +17,37 @@ export function TeamGate({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let active = true;
-    // Sessões anteriores a uma troca de senha deixam de valer no servidor.
-    async function check(hasSession: boolean) {
-      if (!hasSession) { if (active) setState("locked"); return; }
-      const valid = await sessionIsValid();
-      if (!active) return;
-      if (!valid) await supabase.auth.signOut({ scope: "local" });
-      setState(valid ? "open" : "locked");
+    let checkId = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function check() {
+      const id = ++checkId;
+      try {
+        const { data, error } = await supabase.auth.getSession();
+        const valid = !error && !!data.session && await sessionIsValid();
+        if (active && id === checkId) setState(valid ? "open" : "locked");
+      } catch {
+        if (active && id === checkId) setState("locked");
+      }
     }
-    supabase.auth.getSession().then(({ data }) => check(!!data.session));
-    const { data } = supabase.auth.onAuthStateChange((event, session) => {
-      if (event === "SIGNED_OUT" || !session) setState("locked");
+    function scheduleCheck() {
+      clearTimeout(timer);
+      // O Supabase aguarda o callback de auth. Revalidar fora do callback evita reentrância.
+      timer = setTimeout(() => { void check(); }, 0);
+    }
+    void check();
+    const { data } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "SIGNED_OUT") {
+        ++checkId;
+        if (active) setState("locked");
+      } else if (event === "TOKEN_REFRESHED") scheduleCheck();
     });
-    return () => { active = false; data.subscription.unsubscribe(); };
+    window.addEventListener("focus", scheduleCheck);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      window.removeEventListener("focus", scheduleCheck);
+      data.subscription.unsubscribe();
+    };
   }, []);
 
   async function submit(e: FormEvent) {
@@ -37,19 +55,27 @@ export function TeamGate({ children }: { children: ReactNode }) {
     if (busy || !password) return;
     setBusy(true);
     setError(null);
-    const { data, error: fnError } = await supabase.functions.invoke("team-login", { body: { password } });
-    if (fnError || !data?.ok) {
-      const status = (fnError as { context?: Response } | null)?.context?.status;
+    try {
+      const { data, error: fnError } = await supabase.functions.invoke("team-login", { body: { password } });
+      if (fnError || !data?.ok) {
+        const status = (fnError as { context?: Response } | null)?.context?.status;
+        setError(status === 401 ? "Senha incorreta."
+          : status === 429 ? "Muitas tentativas. Aguarde 15 minutos e tente novamente."
+          : "Serviço indisponível. Tente novamente.");
+        return;
+      }
+      const { data: auth, error: authError } = await supabase.auth.setSession({
+        access_token: data.access_token, refresh_token: data.refresh_token,
+      });
+      if (authError || !auth.session || !await sessionIsValid()) throw new Error("session unavailable");
+      setState("open");
+    } catch {
+      setState("locked");
+      setError("Não foi possível verificar a sessão. Tente novamente.");
+    } finally {
       setBusy(false);
-      setError(status === 401 ? "Senha incorreta."
-        : status === 429 ? "Muitas tentativas. Aguarde 15 minutos e tente novamente."
-        : "Serviço indisponível. Tente novamente.");
-      return;
+      setPassword("");
     }
-    await supabase.auth.setSession({ access_token: data.access_token, refresh_token: data.refresh_token });
-    setBusy(false);
-    setPassword("");
-    setState("open");
   }
 
   if (state === "open") return <>{children}</>;

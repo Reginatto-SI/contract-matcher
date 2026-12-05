@@ -16,6 +16,7 @@ export type Database = {
     Tables: {
       grl019_auth_state: {
         Row: {
+          data_revision: number
           id: number
           updated_at: string
           user_id: string | null
@@ -23,12 +24,14 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          data_revision?: number
           id?: number
           updated_at?: string
           user_id?: string | null
           version?: string | null
         }
         Update: {
+          data_revision?: number
           id?: number
           updated_at?: string
           user_id?: string | null
@@ -38,6 +41,7 @@ export type Database = {
       }
       grl019_conciliacoes: {
         Row: {
+          request_hash: string | null
           allocations: NonNullable<Json>
           confirmed_at: string
           created_at: string
@@ -47,6 +51,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          request_hash?: string | null
           allocations?: NonNullable<Json>
           confirmed_at?: string
           created_at?: string
@@ -55,6 +60,7 @@ export type Database = {
           reversed_at?: string | null
         }
         Update: {
+          request_hash?: string | null
           allocations?: NonNullable<Json>
           confirmed_at?: string
           created_at?: string
@@ -66,6 +72,8 @@ export type Database = {
       }
       grl019_contratos: {
         Row: {
+          company_scope: string | null
+          snapshot: Json
           company: string
           contract: string
           currency: string
@@ -77,6 +85,8 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          company_scope?: string | null
+          snapshot?: Json
           company?: string
           contract: string
           currency: string
@@ -87,6 +97,8 @@ export type Database = {
           updated_at?: string
         }
         Update: {
+          company_scope?: string | null
+          snapshot?: Json
           company?: string
           contract?: string
           currency?: string
@@ -100,6 +112,7 @@ export type Database = {
       }
       grl019_imports: {
         Row: {
+          contract_keys: Json
           arquivo: string
           expedicoes: number
           id: string
@@ -110,6 +123,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          contract_keys?: Json
           arquivo: string
           expedicoes?: number
           id: string
@@ -119,6 +133,7 @@ export type Database = {
           total_arquivo?: number
         }
         Update: {
+          contract_keys?: Json
           arquivo?: string
           expedicoes?: number
           id?: string
@@ -151,6 +166,12 @@ export type Database = {
         }
         Relationships: []
       }
+      grl019_team_sessions: {
+        Row: { session_id: string; version: string }
+        Insert: { session_id: string; version: string }
+        Update: { session_id?: string; version?: string }
+        Relationships: []
+      }
       grl019_preferencias: {
         Row: {
           columns: NonNullable<Json>
@@ -176,22 +197,24 @@ export type Database = {
     }
     Functions: {
       grl019_confirmar: {
-        Args: { p_allocations: Json; p_id: string; p_received_cents: number }
-        Returns: string
+        Args: { p_allocations: Json; p_id: string; p_import_id: string; p_received_cents: number; p_revision: string }
+        Returns: Json
       }
-      grl019_estornar: { Args: { p_id: string }; Returns: string }
+      grl019_estornar: { Args: { p_id: string; p_revision: string }; Returns: Json }
+      grl019_data_revision: { Args: Record<PropertyKey, never>; Returns: string }
       grl019_is_team: { Args: Record<PropertyKey, never>; Returns: boolean }
       grl019_registrar_importacao: {
         Args: {
           p_arquivo: string
-          p_contratos: Json
+          p_previous_import_id: string | null
+          p_revision: string
           p_expedicoes: number
           p_id: string
           p_recebimentos: number
           p_report: string
           p_total: number
         }
-        Returns: string
+        Returns: Json
       }
       grl019_session_ok: { Args: Record<PropertyKey, never>; Returns: boolean }
     }

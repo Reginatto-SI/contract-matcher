@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  cloudErrorMessage, confirmOnServer, loadHistory, loadLatestImport, loadSharedPreferences, reverseOnServer, saveImport, saveSharedPreferences,
+  cloudErrorMessage, cloudNeedsReload, confirmOnServer, loadCloudData, reverseOnServer, saveImport, saveSharedPreferences, type StoredImport,
 } from "@/lib/grl019/history-store";
 import { AlertTriangle, CheckCircle2, FileSpreadsheet, ListChecks, Search, Unlink, type LucideIcon } from "lucide-react";
 import { AnalysisExitGuard } from "@/components/AnalysisExitGuard";
@@ -50,7 +50,8 @@ function Kpi({ icon: Icon, label, value, tone }: { icon: LucideIcon; label: stri
 }
 
 export default function Grl019() {
-  const [report, setReport] = useState<Grl019Report | null>(null);
+  const [storedImport, setStoredImport] = useState<StoredImport | null>(null);
+  const report = storedImport?.report ?? null;
   const [importOpen, setImportOpen] = useState(false);
   const [trading, setTrading] = useState<string | null>(null);
   const [reference, setReference] = useState("");
@@ -67,19 +68,30 @@ export default function Grl019() {
   const pendingPayment = useRef<{ signature: string; id: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [cloud, setCloud] = useState<"loading" | "ready" | "error">("loading");
-  const [importedAt, setImportedAt] = useState<string | null>(null);
+  const [revision, setRevision] = useState<string | null>(null);
+  const cloudRequest = useRef<AbortController>();
   const [saved, setSaved] = useState(readPreferences);
   const [sort, setSort] = useState<ColumnSort | null>(null);
 
-  async function loadFromCloud() {
+  const clearSelection = useCallback(() => {
+    setSelected(new Map());
+    setShowSelected(false);
+    setPage(0);
+  }, []);
+
+  const loadFromCloud = useCallback(async () => {
+    cloudRequest.current?.abort();
+    const request = new AbortController();
+    cloudRequest.current = request;
     setCloud("loading");
     try {
-      const [rows, latest, shared] = await Promise.all([loadHistory(), loadLatestImport(), loadSharedPreferences()]);
+      const { rows, latest, shared, revision: loadedRevision } = await loadCloudData();
+      if (request.signal.aborted) return;
       setHistory(rows);
-      if (latest) {
-        setReport((current) => current ?? latest.report);
-        setImportedAt(latest.importedAt);
-      }
+      setStoredImport(latest);
+      setRevision(loadedRevision);
+      clearSelection();
+      setPtaxOverrides(new Map());
       if (shared) setSaved(shared);
       else {
         // Primeira sincronização: leva as preferências locais existentes para a configuração da equipe.
@@ -88,11 +100,15 @@ export default function Grl019() {
       }
       setCloud("ready");
     } catch {
-      setCloud("error");
+      if (!request.signal.aborted) setCloud("error");
     }
-  }
+  }, [clearSelection]);
 
-  useEffect(() => { void loadFromCloud(); }, []);
+  useEffect(() => {
+    const request = cloudRequest;
+    void loadFromCloud();
+    return () => request.current?.abort();
+  }, [loadFromCloud]);
 
   const originalColumns = report?.columns ?? initialColumns;
   const columns = useMemo(() => [...originalColumns, ...systemColumns], [originalColumns]);
@@ -118,7 +134,14 @@ export default function Grl019() {
     const override = ptaxOverrides.get(contract)?.trim();
     return [contract, contract.moeda === "USD" ? (override ? parsePtaxMicros(override) : commonRate) : null];
   })), [report, ptaxOverrides, commonRate]);
-  const accounts = useMemo(() => makeAccounts(report?.contratos ?? [], history, report?.columns), [report, history]);
+  const accounts = useMemo(() => {
+    const local = makeAccounts(report?.contratos ?? [], history, report?.columns, storedImport?.keys ?? undefined);
+    report?.contratos.forEach((contract, index) => {
+      const account = local.get(contract)!;
+      if (!storedImport?.keys?.[index]) account.issue ??= "Contrato indisponível no cadastro vigente.";
+    });
+    return local;
+  }, [storedImport, report, history]);
   const first = selected.keys().next().value;
   const context = useMemo(() => selectionContext(first, accounts), [first, accounts]);
   const distribution = useMemo(() => distribute(selected, accounts, rates, referenciaCents), [selected, accounts, rates, referenciaCents]);
@@ -171,20 +194,16 @@ export default function Grl019() {
     return totals;
   }, [candidates]);
 
-  function clearSelection() {
-    setSelected(new Map());
-    setShowSelected(false);
-    setPage(0);
-  }
-
   async function handleImport(next: Grl019Report) {
-    if (cloud !== "ready") throw new Error("O histórico ainda não foi carregado. Aguarde ou tente novamente.");
+    if (cloud !== "ready" || revision === null) throw new Error("O histórico ainda não foi carregado. Aguarde ou tente novamente.");
     try {
-      setImportedAt(await saveImport(next, makeAccounts(next.contratos, history, next.columns)));
+      const savedImport = await saveImport(next, storedImport?.id ?? null, revision);
+      setStoredImport(savedImport);
+      setRevision(savedImport.revision);
     } catch (error) {
+      if (cloudNeedsReload(error)) setCloud("error");
       throw new Error(`Não foi possível salvar a importação. ${cloudErrorMessage(error)}`);
     }
-    setReport(next);
     setTrading(null);
     setAdvanced(emptyFilters);
     setSort(null);
@@ -211,17 +230,19 @@ export default function Grl019() {
   }
 
   async function confirmReconciliation() {
-    if (!distribution.canConfirm || confirming.current || cloud !== "ready" || referenciaCents === null) return;
+    if (!distribution.canConfirm || confirming.current || cloud !== "ready" || referenciaCents === null ||
+      revision === null || !storedImport?.keys) return;
     confirming.current = true;
     setSaving(true);
     // Nova tentativa do mesmo pagamento reutiliza a id: o servidor não grava duas vezes.
-    const signature = JSON.stringify([referenciaCents, distribution.allocations]);
+    const signature = JSON.stringify([storedImport.id, revision, referenciaCents, distribution.allocations]);
     if (pendingPayment.current?.signature !== signature) pendingPayment.current = { signature, id: crypto.randomUUID() };
     const draft = { id: pendingPayment.current.id, receivedCents: referenciaCents, allocations: distribution.allocations };
-    let confirmedAt: string;
+    let confirmed: Awaited<ReturnType<typeof confirmOnServer>>;
     try {
-      confirmedAt = await confirmOnServer(draft);
+      confirmed = await confirmOnServer(draft, storedImport.id, revision);
     } catch (error) {
+      if (cloudNeedsReload(error)) setCloud("error");
       toast({ title: "Conciliação não confirmada", description: cloudErrorMessage(error), variant: "destructive" });
       return;
     } finally {
@@ -229,8 +250,10 @@ export default function Grl019() {
       setSaving(false);
     }
     pendingPayment.current = null;
-    const payment: Reconciliation = { ...draft, confirmedAt, reversedAt: null };
-    setHistory((current) => [...current, payment]);
+    const { revision: nextRevision, ...savedPayment } = confirmed;
+    const payment: Reconciliation = { id: draft.id, receivedCents: draft.receivedCents, ...savedPayment };
+    setHistory((current) => [...current.filter(({ id }) => id !== payment.id), payment]);
+    setRevision(nextRevision);
     clearSelection();
     setReference("");
     setPtaxText("");
@@ -282,18 +305,21 @@ export default function Grl019() {
                 {report ? `${report.totalArquivo.toLocaleString("pt-BR")} contratos no arquivo · ${report.contratos.length.toLocaleString("pt-BR")} recebimentos · ${report.expedicoes.toLocaleString("pt-BR")} expedições`
                   : cloud === "loading" ? "Carregando dados salvos…" : "Selecione o GRL019 do Maxicon para iniciar."}
               </p>
-              {importedAt && <p className="text-xs text-muted-foreground">
-                Última importação: {new Date(importedAt).toLocaleString("pt-BR")}
+              {storedImport && <p className="text-xs text-muted-foreground">
+                Última importação: {new Date(storedImport.importedAt).toLocaleString("pt-BR")}
               </p>}
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <SessionHistory history={history} disabled={cloud !== "ready"} onUndo={async (id) => {
               try {
-                const reversedAt = await reverseOnServer(id);
+                if (cloud !== "ready" || revision === null) return;
+                const { reversedAt, revision: nextRevision } = await reverseOnServer(id, revision);
+                setRevision(nextRevision);
                 setHistory((current) => current.map((payment) => payment.id === id ? { ...payment, reversedAt } : payment));
                 toast({ title: "Conciliação estornada", description: "O registro foi preservado e os saldos foram restituídos." });
               } catch (error) {
+                if (cloudNeedsReload(error)) setCloud("error");
                 toast({ title: "Estorno não realizado", description: cloudErrorMessage(error), variant: "destructive" });
               }
             }} />
@@ -301,6 +327,9 @@ export default function Grl019() {
           </div>
         </Card>
 
+        {cloud === "ready" && storedImport && !storedImport.keys && (
+          <p className="rounded-md border bg-card p-3 text-sm">Reimporte o GRL019 para habilitar conciliações no cadastro verificado.</p>
+        )}
         {cloud === "error" && (
           <Card role="alert" className="flex flex-wrap items-center justify-between gap-3 border-destructive/40 bg-destructive-soft p-4 text-sm">
             <span>Não foi possível carregar os dados salvos. Confirmações, estornos e importações ficam bloqueados até a conexão voltar.</span>

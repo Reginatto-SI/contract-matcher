@@ -181,7 +181,7 @@ Decisões encerradas em 04/12/2026: AJ como referência; não calcular fretes/de
 PRD-06 concentra a especificação inicial. Após homologar as pendências, detalhar PRD-07 (importação), PRD-08 (motor), PRD-09 (tela) e PRD-10 (exportação), sem duplicar regras. Atualizar README distinguindo funcionalidades implementadas e planejadas. Nenhum dado pessoal, extrato ou planilha real deve ser incluído no repositório público nesta etapa.
 
 
-## 10. Fase 3 — implementação concluída (04/12/2026)
+## 10. Fase 3 — implementação inicial (04/12/2026)
 
 Acesso
 - Senha única da equipe, somente no GRL019. Validação no servidor com comparação em tempo constante; a senha não fica no código, na documentação nem nos logs.
@@ -204,3 +204,19 @@ Interface
 Pendências
 - Isolamento por cooperativa é lógico (chave do contrato inclui a cooperativa); não há perfis por cooperativa, por decisão de equipe única.
 - Fase 4 (exportação Excel) não iniciada.
+
+
+### Refinamento de segurança da Fase 3
+
+- O cadastro financeiro sai das colunas originais do relatório recebido. O backend determina a chave e o contexto de cooperativa por COD.EMPRESA, com fallback de nome inequívoco. A reimportação confronta identidade, moeda, AJ, AS e AT com o cadastro e o histórico ativos. Divergências, duplicidades e contratos ausentes ficam indisponíveis na revisão vigente. Os registros anteriores e seus snapshots permanecem preservados.
+- As RPCs de confirmação, importação e estorno serializam as alterações da equipe e exigem a revisão lida pelo cliente. A confirmação exige importação vigente, uma cooperativa, uma trading e igualdade exata em centavos. Registra o snapshot canônico do cadastro e aplica a conversão em USD com arredondamento inteiro, incluindo o fechamento pelo teto em BRL. Uma repetição idêntica da confirmação recupera o resultado anterior.
+- O histórico usa páginas ordenadas por data de confirmação e ID, com contagem total. A aplicação verifica a revisão antes e depois da leitura. Contagem incompleta, página com falha ou revisão alterada impede novas gravações até carregar novamente os dados.
+- O login reserva tentativas de forma atômica antes da verificação da senha. A autorização usa o ID da sessão atestada na geração vigente. A rotação revoga a geração anterior imediatamente, inclusive para tokens renovados de sessões antigas.
+
+#### Aplicação posterior no Lovable Cloud
+
+A migration `0002_grl019_hardening` e a atualização de `team-login` estão preparadas para aplicação coordenada no ambiente do Lovable. A validação local usa dados sintéticos; a aplicação e homologação no banco real estão pendentes.
+
+1. Em uma janela combinada, aplicar a migration incremental e usar o frontend e a função Edge desta revisão. As RPCs antigas perdem acesso e as sessões anteriores ficam revogadas assim que a migration entra em vigor.
+2. Preparar uma geração inédita em formato UUID para `TEAM_PASSWORD_VERSION`. No procedimento de ativação ou troca de senha, executar `grl019_rotate_team_sessions(uuid)` com essa geração por um operador autorizado. Atualizar `TEAM_PASSWORD_VERSION` e `TEAM_PASSWORD` nos segredos da função Edge. A versão tem uso único por troca. Ativar primeiro a nova geração no banco revoga as sessões anteriores antes de qualquer novo login; durante a atualização dos segredos, a função recusa a geração antiga. Preservar a credencial interna existente da conta compartilhada.
+3. Homologar o login, a rejeição da sessão antiga e a recuperação do histórico. Reimportar o GRL019 vigente para validar o cadastro antes da primeira confirmação com a versão nova. Validar importação, confirmação, estorno, concorrência e preferências no Preview autorizado antes de avançar para a Fase 4.

@@ -3,17 +3,20 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest";
 import * as XLSX from "xlsx";
 import App from "@/App";
+import type { Grl019Report } from "@/lib/grl019/report";
 import { GRL019_LAYOUT } from "@/lib/grl019/layout";
 
 // O acesso por senha e o servidor ficam simulados: o teste não chama o backend real.
 vi.mock("@/components/grl019/TeamGate", () => ({ TeamGate: ({ children }: { children: unknown }) => children }));
 vi.mock("@/lib/grl019/history-store", () => ({
   cloudErrorMessage: () => "Falha simulada.",
-  loadHistory: async () => [],
-  loadLatestImport: async () => null,
-  loadSharedPreferences: async () => null,
+  cloudNeedsReload: () => false,
+  loadCloudData: async () => ({ rows: [], latest: null, shared: null, revision: "0" }),
   saveSharedPreferences: async () => undefined,
-  saveImport: async () => new Date(Date.UTC(2026, 0, 1)).toISOString(),
+  saveImport: async (report: Grl019Report) => ({
+    id: "test-import", report, importedAt: new Date(Date.UTC(2026, 0, 1)).toISOString(),
+    revision: "1", keys: report.contratos.map(() => "test-contract"),
+  }),
   confirmOnServer: async () => new Date(Date.UTC(2026, 0, 1)).toISOString(),
   reverseOnServer: async () => new Date(Date.UTC(2026, 0, 2)).toISOString(),
 }));
