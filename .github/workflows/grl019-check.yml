@@ -1,0 +1,29 @@
+name: GRL019 validation
+
+on:
+  pull_request:
+    paths:
+      - 'src/pages/Grl019.tsx'
+      - 'src/components/grl019/**'
+      - 'src/lib/grl019/**'
+      - 'src/test/grl019-*.test.*'
+      - '.github/workflows/grl019-check.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.14'
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bun run test src/test/grl019-table.test.tsx src/test/grl019-session.test.ts
