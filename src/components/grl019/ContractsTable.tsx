@@ -6,6 +6,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
+import { tradingColumnTitle } from "@/lib/grl019/filters";
 import { exactUsd, formatBalance, formatPtax, normalizeAmountText, normalizePtaxText } from "@/lib/grl019/money";
 import type { Grl019Contrato } from "@/lib/grl019/parse";
 import { cellText, isMonetary, isOriginal, type ColumnSort, type SessionCandidate, type ViewColumn } from "@/lib/grl019/table-view";
@@ -60,8 +61,9 @@ export function ContractsTable({
   const contentWidths = columns.map(({ column }) => {
     let longest = 0;
     for (const row of sample) longest = Math.max(longest, cellText(row, column).length);
-    const words = column.label.split(/\s+/);
-    const label = Math.max(...words.map((word) => word.length * 8.6), Math.min(column.label.length, 20) * 6.6);
+    const heading = isOriginal(column) ? tradingColumnTitle(column.label) : column.label;
+    const words = heading.split(/\s+/);
+    const label = Math.max(...words.map((word) => word.length * 8.6), Math.min(heading.length, 20) * 6.6);
     const editable = column.id === "system:allocation" || column.id === "system:ptax";
     const max = column.id === "system:status" ? 184 : 280;
     return Math.round(Math.min(max, Math.max(editable ? 136 : 84, label + 48, longest * 7.2 + 28)));
@@ -100,15 +102,17 @@ export function ContractsTable({
               {tableColumns.map(({ column, left }) => {
                 const direction = sort?.id === column.id ? sort.direction : null;
                 const Icon = direction === "asc" ? ArrowUp : direction === "desc" ? ArrowDown : ArrowDownUp;
+                const label = isOriginal(column) ? tradingColumnTitle(column.label) : column.label;
+                const source = label !== column.label ? `Coluna AT do GRL019 · ${column.label}` : undefined;
                 return (
                   <TableHead key={column.id} scope="col"
                     aria-sort={direction === "asc" ? "ascending" : direction === "desc" ? "descending" : undefined}
                     className={cn("sticky top-0 z-10 h-auto border-b bg-muted px-2 py-2", left !== undefined && "z-20 border-r")}
                     style={{ left }}>
-                    <button type="button" disabled={!imported} onClick={() => onSort(column.id)}
+                    <button type="button" disabled={!imported} onClick={() => onSort(column.id)} title={source} aria-description={source}
                       className={cn("flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-xs font-semibold text-foreground enabled:hover:bg-accent focus-visible:outline focus-visible:outline-ring")}>
                       <span className="min-w-0 break-words">
-                        {column.label}
+                        {label}
                         {!isOriginal(column) && <span className="block text-[10px] font-normal text-muted-foreground">Sistema</span>}
                       </span>
                       <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />

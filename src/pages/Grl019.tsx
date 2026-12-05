@@ -3,25 +3,26 @@ import {
   cloudErrorMessage, cloudNeedsReload, confirmOnServer, loadCloudData, reverseOnServer, saveImport, saveSharedPreferences,
   verifyExportRevision, type StoredImport,
 } from "@/lib/grl019/history-store";
-import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, ListChecks, Search, Unlink, type LucideIcon } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Download, Eraser, FileSpreadsheet, ListChecks, Search, Unlink, X, type LucideIcon } from "lucide-react";
 import { AnalysisExitGuard } from "@/components/AnalysisExitGuard";
-import { BackToModules, ModuleStorage } from "@/components/ModuleNavigation";
+import { BackToModules } from "@/components/ModuleNavigation";
 import { AdvancedFilterDialog } from "@/components/grl019/AdvancedFilterDialog";
 import { ColumnDialog } from "@/components/grl019/ColumnDialog";
 import { ReconciliationBar } from "@/components/grl019/ReconciliationBar";
 import { SessionHistory } from "@/components/grl019/SessionHistory";
 import { ContractsTable } from "@/components/grl019/ContractsTable";
 import { ImportDialog } from "@/components/grl019/ImportDialog";
-import { TradingSelect } from "@/components/grl019/TradingSelect";
+import { FilterMultiSelect } from "@/components/grl019/FilterMultiSelect";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "@/hooks/use-toast";
-import { emptyFilters, makeAdvancedPredicate } from "@/lib/grl019/filters";
+import { advancedFields, emptyFilters, filterSelectionLabel, makeAdvancedPredicate, makeFilterCatalog,
+  type FilterOption } from "@/lib/grl019/filters";
 import { GRL019_LAYOUT } from "@/lib/grl019/layout";
 import type { Grl019Report, ReportColumn } from "@/lib/grl019/report";
-import { buildCandidatos, candidateSearch, listTradings } from "@/lib/grl019/reconcile";
+import { buildCandidatos, candidateSearch } from "@/lib/grl019/reconcile";
 import type { Grl019Contrato } from "@/lib/grl019/parse";
 import { amountDraftCaret, formatAmountDraft, formatCents, normalizeAmountText, normalizePtaxText, parseAmountCents, parsePtaxMicros, PTAX_SCALE } from "@/lib/grl019/money";
 import { availableBalanceCents, distribute, makeAccounts, selectionContext, selectionIssue, tradingIssue, type Reconciliation } from "@/lib/grl019/session";
@@ -36,9 +37,16 @@ const initialColumns: ReportColumn[] = GRL019_LAYOUT.requiredColumns.map((label)
   label, key: label, date: false, date1904: false,
 }));
 
+function availableOptions(value: string[], options: FilterOption[]) {
+  if (!value.length) return value;
+  const ids = new Set(options.map(({ id }) => id));
+  const available = value.filter((id) => ids.has(id));
+  return available.length === value.length ? value : available;
+}
+
 function Kpi({ icon: Icon, label, value, tone }: { icon: LucideIcon; label: string; value: number | null; tone: string }) {
   return (
-    <Card className="flex items-center gap-3 p-3 shadow-sm sm:p-4">
+    <Card className="flex items-center gap-3 px-3 py-2.5 shadow-sm sm:px-4">
       <span className={cn("grid size-9 shrink-0 place-items-center rounded-lg", tone)}>
         <Icon aria-hidden="true" className="size-4" />
       </span>
@@ -55,6 +63,7 @@ export default function Grl019() {
   const report = storedImport?.report ?? null;
   const [importOpen, setImportOpen] = useState(false);
   const [trading, setTrading] = useState<string[]>([]);
+  const [farmers, setFarmers] = useState<string[]>([]);
   const [reference, setReference] = useState("");
   const [ptaxText, setPtaxText] = useState("");
   const [search, setSearch] = useState("");
@@ -94,8 +103,6 @@ export default function Grl019() {
       if (request.signal.aborted) return;
       setHistory(rows);
       setStoredImport(latest);
-      const availableTradings = new Set(latest ? listTradings(latest.report.contratos) : []);
-      setTrading((current) => current.filter((item) => availableTradings.has(item)));
       setRevision(loadedRevision);
       clearSelection();
       setPtaxOverrides(new Map());
@@ -126,16 +133,43 @@ export default function Grl019() {
   const displayColumns = [...visible.filter(({ pinned }) => pinned), ...visible.filter(({ pinned }) => !pinned)]
     .map(({ id, pinned }) => ({ column: columnById.get(id)!, pinned }));
 
-  const tradings = useMemo(() => report ? listTradings(report.contratos) : [], [report]);
+  const catalog = useMemo(() => makeFilterCatalog(report), [report]);
+  const matchesAdvanced = useMemo(() => makeAdvancedPredicate(advanced, catalog), [advanced, catalog]);
+  useEffect(() => {
+    setTrading((current) => availableOptions(current, catalog.options.trading));
+    setFarmers((current) => availableOptions(current, catalog.options.farmer));
+    setAdvanced((current) => {
+      const choices = { ...current.choices };
+      let changed = false;
+      for (const [field] of advancedFields) {
+        const selected = current.choices[field];
+        if (!selected) continue;
+        choices[field] = availableOptions(selected, catalog.options[field]);
+        changed ||= choices[field] !== selected;
+      }
+      const resetDate = !!current.dateColumn && !catalog.dates.some(({ id }) => id === current.dateColumn);
+      const resetCurrency = !!current.currency && !catalog.currencies.has(current.currency);
+      if (!changed && !resetDate && !resetCurrency) return current;
+      return { ...current, choices, ...(resetDate && { dateColumn: "", from: "", to: "" }),
+        ...(resetCurrency && { currency: "" }) };
+    });
+  }, [catalog]);
   const received = parseAmountCents(reference.endsWith(",") ? reference.slice(0, -1) : reference);
   const referenciaCents = received > 0 ? received : null;
   const commonRate = parsePtaxMicros(ptaxText);
   const invalidPtax = !!ptaxText.trim() && commonRate === null;
   const invalidReceived = !!reference.trim() && referenciaCents === null;
-  const hasSearch = !!search.trim();
-  const searchIndex = useMemo(() => report && hasSearch
-    ? new Map(report.contratos.map((contract) => [contract, originalSearchText(contract, report.columns)]))
-    : null, [report, hasSearch]);
+  const originalSearch = useMemo(() => {
+    const index = new Map<Grl019Contrato, string>();
+    return (contract: Grl019Contrato) => {
+      let text = index.get(contract);
+      if (text === undefined && report) {
+        text = originalSearchText(contract, report.columns);
+        index.set(contract, text);
+      }
+      return text ?? "";
+    };
+  }, [report]);
 
   const rates = useMemo(() => new Map(report?.contratos.map((contract) => {
     const override = ptaxOverrides.get(contract)?.trim();
@@ -167,26 +201,30 @@ export default function Grl019() {
   const onlySelected = showSelected && selected.size > 0;
   const candidates = useMemo(() => {
     if (!report) return [];
-    const matchesAdvanced = makeAdvancedPredicate(advanced, report.columns);
     const query = normalizeSearch(search);
     const matchesContract = candidateSearch(search);
     const selectedTradings = new Set(trading);
+    const selectedFarmers = new Set(farmers);
 
     return allCandidates.flatMap((candidate): SessionCandidate[] => {
       const contract = candidate.contrato;
       const draft = distribution.drafts.get(contract);
-      if (onlySelected ? !draft : (selectedTradings.size > 0 && (!contract.trading || !selectedTradings.has(contract.trading))) || !matchesAdvanced(contract)) return [];
+      if (onlySelected ? !draft : (
+        (selectedTradings.size > 0 && !selectedTradings.has(contract.trading)) ||
+        (selectedFarmers.size > 0 && !selectedFarmers.has(catalog.farmers.get(contract))) ||
+        !matchesAdvanced(contract)
+      )) return [];
       const row: SessionCandidate = {
         ...candidate, rowId: rowIds.get(contract)!, account: accounts.get(contract)!, draft,
         ptaxMicros: rates.get(contract) ?? null, selectionIssue: selectionIssue(contract, accounts.get(contract), context),
       };
-      if (onlySelected || !query || matchesContract(contract) || searchIndex?.get(contract)?.includes(query)) return [row];
+      if (onlySelected || !query || matchesContract(contract) || originalSearch(contract).includes(query)) return [row];
       return systemColumns.some((column) => {
         const value = cellText(row, column);
         return value !== "—" && normalizeSearch(value).includes(query);
       }) ? [row] : [];
     });
-  }, [report, allCandidates, advanced, search, searchIndex, trading, accounts, distribution.drafts, rates, rowIds, onlySelected, context]);
+  }, [report, allCandidates, matchesAdvanced, search, originalSearch, trading, farmers, catalog, accounts, distribution.drafts, rates, rowIds, onlySelected, context]);
 
   const sorted = useMemo(() => sort ? sortCandidates(candidates, columnById.get(sort.id), sort.direction) : candidates,
     [candidates, columnById, sort]);
@@ -214,6 +252,7 @@ export default function Grl019() {
       throw new Error(`Não foi possível salvar a importação. ${cloudErrorMessage(error)}`);
     }
     setTrading([]);
+    setFarmers([]);
     setAdvanced(emptyFilters);
     setSort(null);
     setPtaxOverrides(new Map());
@@ -309,39 +348,60 @@ export default function Grl019() {
     }));
   }
 
+  function applyAdvanced(value: typeof advanced) {
+    setAdvanced(value);
+    setPage(0);
+  }
+
+  function clearSearchFilters() {
+    setTrading([]);
+    setFarmers([]);
+    setSearch("");
+    applyAdvanced(emptyFilters);
+  }
+
+  const filterChips = [
+    { id: "trading", label: "Trading", value: filterSelectionLabel(catalog.options.trading, trading, ""),
+      remove: () => { setTrading([]); setPage(0); } },
+    { id: "farmer", label: "Agricultor", value: filterSelectionLabel(catalog.options.farmer, farmers, ""),
+      remove: () => { setFarmers([]); setPage(0); } },
+    { id: "search", label: "Pesquisa global", value: search.trim(), remove: () => { setSearch(""); setPage(0); } },
+    ...advancedFields.map(([field, label]) => ({
+      id: field, label, value: filterSelectionLabel(catalog.options[field], advanced.choices[field] ?? [], ""),
+      remove: () => applyAdvanced({ ...advanced, choices: { ...advanced.choices, [field]: [] } }),
+    })),
+    { id: "contract", label: "Contrato MX", value: advanced.contract.trim(), remove: () => applyAdvanced({ ...advanced, contract: "" }) },
+    { id: "currency", label: "Moeda", value: advanced.currency, remove: () => applyAdvanced({ ...advanced, currency: "" }) },
+    { id: "period", label: "Período", value: advanced.dateColumn && (advanced.from || advanced.to)
+      ? [catalog.dates.find(({ id }) => id === advanced.dateColumn)?.label,
+        advanced.from && `de ${advanced.from.split("-").reverse().join("/")}`,
+        advanced.to && `até ${advanced.to.split("-").reverse().join("/")}`].filter(Boolean).join(" ") : "",
+      remove: () => applyAdvanced({ ...advanced, dateColumn: "", from: "", to: "" }) },
+    { id: "range", label: "Valor negociado", value: [advanced.min && `mín. ${advanced.min}`,
+      advanced.max && `máx. ${advanced.max}`].filter(Boolean).join(" · "),
+      remove: () => applyAdvanced({ ...advanced, min: "", max: "" }) },
+  ].filter(({ value }) => !!value);
+
   return (
     <div className="min-h-screen bg-background">
       <AnalysisExitGuard active={!!(importOpen || reference || ptaxText || selected.size || saving)} />
       <header className="border-b bg-card">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-start justify-between gap-4 px-4 py-5 sm:px-6">
-          <div>
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-x-6 gap-y-2 px-4 py-3 sm:px-6">
+          <div className="min-w-0 flex-1 basis-[23rem]">
             <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Conciliação Bancária — GRL019</h1>
-            <p className="mt-1 text-sm text-muted-foreground">Pesquise contratos, distribua o valor recebido e confirme a conciliação.</p>
-            <ModuleStorage module="GRL019" />
-          </div>
-          <BackToModules />
-        </div>
-      </header>
-
-      <main className={cn("mx-auto max-w-[1440px] space-y-4 px-4 py-5 sm:px-6",
-        selected.size > 0 && "pb-60 md:pb-40")}>
-        <Card className="flex flex-wrap items-center justify-between gap-3 p-4 shadow-sm">
-          <div className="flex min-w-0 items-center gap-3">
-            <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-primary-soft text-primary">
-              <FileSpreadsheet aria-hidden="true" className="size-5" />
-            </span>
-            <div className="min-w-0">
-              <h2 className="truncate text-sm font-semibold" title={report?.arquivo}>{report?.arquivo ?? "Relatório original"}</h2>
-              <p className="text-xs text-muted-foreground">
-                {report ? `${report.totalArquivo.toLocaleString("pt-BR")} contratos no arquivo · ${report.contratos.length.toLocaleString("pt-BR")} recebimentos · ${report.expedicoes.toLocaleString("pt-BR")} expedições`
-                  : cloud === "loading" ? "Carregando dados salvos…" : "Selecione o GRL019 do Maxicon para iniciar."}
-              </p>
-              {storedImport && <p className="text-xs text-muted-foreground">
-                Última importação: {new Date(storedImport.importedAt).toLocaleString("pt-BR")}
-              </p>}
-            </div>
+            {report && storedImport ? (
+              <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                <FileSpreadsheet aria-hidden="true" className="size-3.5 shrink-0" />
+                <h2 className="min-w-0 max-w-full truncate font-medium text-foreground" title={report.arquivo}>{report.arquivo}</h2>
+                <span>{report.totalArquivo.toLocaleString("pt-BR")} registros · {report.contratos.length.toLocaleString("pt-BR")} recebimentos · {report.expedicoes.toLocaleString("pt-BR")} expedições</span>
+                <time dateTime={storedImport.importedAt} title="Última importação">
+                  · {new Date(storedImport.importedAt).toLocaleString("pt-BR", { timeZone: "America/Cuiaba", dateStyle: "short", timeStyle: "short" })}
+                </time>
+              </div>
+            ) : cloud === "loading" ? <p role="status" className="mt-1 text-xs text-muted-foreground">Carregando dados salvos…</p> : null}
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <BackToModules />
             <SessionHistory history={history} disabled={cloud !== "ready" || saving} exporting={exporting}
               onExport={exportReconciliations} onUndo={async (id) => {
               try {
@@ -357,7 +417,11 @@ export default function Grl019() {
             }} />
             <ImportDialog open={importOpen} onOpenChange={setImportOpen} onImported={handleImport} disabled={cloud !== "ready" || exporting} />
           </div>
-        </Card>
+        </div>
+      </header>
+
+      <main className={cn("mx-auto max-w-[1440px] space-y-3 px-4 py-4 sm:px-6",
+        selected.size > 0 && "pb-60 md:pb-40")}>
 
         {lastConfirmed && (
           <Card className="flex flex-wrap items-center justify-between gap-2 p-3 shadow-sm">
@@ -378,82 +442,110 @@ export default function Grl019() {
           </Card>
         )}
 
+        <Card className="min-w-0 overflow-hidden shadow-sm">
+          <div className="grid lg:grid-cols-[minmax(0,1fr)_minmax(21rem,25rem)]">
+            <section aria-labelledby="contract-filter-title" className="min-w-0 space-y-2.5 p-3 sm:px-4 lg:border-r">
+              <div className="flex min-h-10 flex-wrap items-center justify-between gap-1.5">
+                <h2 id="contract-filter-title" className="text-sm font-semibold">Filtros de contratos</h2>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button type="button" variant="ghost" size="sm" disabled={!filterChips.length} onClick={clearSearchFilters}>
+                    <Eraser aria-hidden="true" />Limpar filtros
+                  </Button>
+                  <AdvancedFilterDialog catalog={catalog} disabled={!report} filters={advanced} onApply={applyAdvanced} />
+                </div>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-[1.1fr_1fr_1.1fr]">
+                <FilterMultiSelect id="grl019-trading" label="Trading / Armazém vinculado" options={catalog.options.trading}
+                  value={trading} disabled={!report} onChange={(value) => { setTrading(value); setPage(0); }} />
+                <FilterMultiSelect id="grl019-farmer" label="Agricultor / Razão social" options={catalog.options.farmer}
+                  value={farmers} disabled={!report} onChange={(value) => { setFarmers(value); setPage(0); }} />
+                <div className="min-w-0 space-y-1.5">
+                  <Label htmlFor="grl019-search">Pesquisa global</Label>
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-3 top-3 size-4 text-muted-foreground" aria-hidden="true" />
+                    <Input id="grl019-search" className="pl-9" placeholder="Pesquisar em todos os campos" value={search} disabled={!report}
+                      onChange={(event) => { setSearch(event.target.value); setPage(0); }} />
+                  </div>
+                </div>
+              </div>
+            </section>
+            <section aria-labelledby="receipt-title" className="min-w-0 space-y-2.5 border-t bg-muted/30 p-3 sm:px-4 lg:border-t-0">
+              <h2 id="receipt-title" className="flex min-h-10 items-center text-sm font-semibold">Dados do recebimento</h2>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="min-w-0 space-y-1.5">
+                  <Label htmlFor="grl019-reference">Valor recebido (R$)</Label>
+                  <Input id="grl019-reference" ref={referenceInput} inputMode="decimal" placeholder="R$ 0,00" value={reference} disabled={!report}
+                    aria-invalid={invalidReceived} aria-describedby={invalidReceived ? "grl019-reference-error" : undefined}
+                    onBlur={() => setReference((value) => normalizeAmountText(value.endsWith(",") ? value.slice(0, -1) : value))}
+                    onChange={(event) => {
+                      const input = event.currentTarget;
+                      const original = input.value;
+                      const position = input.selectionStart ?? original.length;
+                      // Teclados numéricos podem emitir ponto como separador decimal.
+                      const typedDot = position > 0 && original[position - 1] === "." &&
+                        ((event.nativeEvent as InputEvent).data === "." ||
+                          original === reference.slice(0, position - 1) + "." + reference.slice(position - 1));
+                      const draft = typedDot ? original.slice(0, position - 1) + "," + original.slice(position) : original;
+                      const formatted = formatAmountDraft(draft, reference);
+                      if (formatted !== original) {
+                        const caret = amountDraftCaret(draft, formatted, position);
+                        input.value = formatted;
+                        input.setSelectionRange(caret, caret);
+                      }
+                      setReference(formatted);
+                      setPage(0);
+                    }}
+                    onPaste={(event) => {
+                      // Colagem de um valor completo: conserva o parser monetário já homologado.
+                      const input = event.currentTarget;
+                      const start = input.selectionStart ?? 0;
+                      const end = input.selectionEnd ?? input.value.length;
+                      const pasted = event.clipboardData.getData("text");
+                      if (start !== 0 || end !== input.value.length) {
+                        // Em edição parcial, aceita dígitos/vírgula; formatos completos exigem substituir o campo.
+                        if (!/^[\d,]+$/.test(pasted)) event.preventDefault();
+                        return;
+                      }
+                      event.preventDefault();
+                      const formatted = normalizeAmountText(pasted);
+                      input.value = formatted;
+                      input.setSelectionRange(formatted.length, formatted.length);
+                      setReference(formatted);
+                      setPage(0);
+                    }} />
+                  {invalidReceived && <p id="grl019-reference-error" className="text-xs text-destructive">Informe um valor positivo com até duas casas decimais.</p>}
+                </div>
+                <div className="min-w-0 space-y-1.5">
+                  <Label htmlFor="grl019-ptax">PTAX negociada (USD)</Label>
+                  <Input id="grl019-ptax" inputMode="decimal" placeholder="0,0000" value={ptaxText} disabled={!report}
+                    aria-invalid={invalidPtax} aria-describedby={invalidPtax ? "grl019-ptax-error" : undefined}
+                    onBlur={() => setPtaxText(normalizePtaxText)}
+                    onChange={(event) => { setPtaxText(event.target.value); setPage(0); }} />
+                  {invalidPtax && <p id="grl019-ptax-error" className="text-xs text-destructive">Informe uma taxa positiva, até 6 casas.</p>}
+                </div>
+              </div>
+            </section>
+          </div>
+          {filterChips.length > 0 && (
+            <ul aria-label="Filtros ativos" className="flex min-w-0 flex-wrap gap-1.5 border-t px-3 py-2 sm:px-4">
+              {filterChips.map(({ id, label, value, remove }) => (
+                <li key={id} className="min-w-0 max-w-full">
+                  <button type="button" onClick={remove} aria-label={`Remover filtro de ${label}`} title={`${label}: ${value}`}
+                    className="flex max-w-full items-center gap-1.5 rounded-full border border-primary/20 bg-primary-soft px-2.5 py-1 text-xs text-primary hover:bg-primary/10 focus-visible:outline focus-visible:outline-ring">
+                    <span className="truncate"><span className="font-medium">{label}:</span> {value}</span><X aria-hidden="true" className="size-3.5 shrink-0" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+
         <div className="grid grid-cols-2 gap-2 lg:grid-cols-4 lg:gap-4">
           <Kpi icon={ListChecks} label="Contratos candidatos" value={report ? metrics.available : null} tone="bg-primary-soft text-primary" />
           <Kpi icon={CheckCircle2} label="Valor exato" value={report ? metrics.exact : null} tone="bg-success-soft text-success" />
           <Kpi icon={Unlink} label="Sem vínculo" value={report ? metrics.unlinked : null} tone="bg-warning-soft text-amber-800" />
           <Kpi icon={AlertTriangle} label="USD sem PTAX" value={report ? metrics.noPtax : null} tone="bg-destructive-soft text-destructive" />
         </div>
-
-        <Card className="grid grid-cols-2 gap-3 p-4 shadow-sm lg:grid-cols-[1fr_0.8fr_0.85fr_1.2fr_auto] lg:items-start">
-          <div className="col-span-2 min-w-0 space-y-1 sm:col-span-1">
-            <Label id="grl019-trading-label" htmlFor="grl019-trading">Trading / Cliente</Label>
-            <TradingSelect tradings={tradings} value={trading} disabled={!report}
-              onChange={(value) => { setTrading(value); setPage(0); }} />
-          </div>
-          <div className="min-w-0 space-y-1">
-            <Label htmlFor="grl019-reference">Valor recebido (R$)</Label>
-            <Input id="grl019-reference" ref={referenceInput} inputMode="decimal" placeholder="R$ 0,00" value={reference} disabled={!report}
-              aria-invalid={invalidReceived} aria-describedby={invalidReceived ? "grl019-reference-error" : undefined}
-              onBlur={() => setReference((value) => normalizeAmountText(value.endsWith(",") ? value.slice(0, -1) : value))}
-              onChange={(event) => {
-                const input = event.currentTarget;
-                const original = input.value;
-                const position = input.selectionStart ?? original.length;
-                // Teclados numéricos podem emitir ponto como separador decimal.
-                const typedDot = position > 0 && original[position - 1] === "." &&
-                  ((event.nativeEvent as InputEvent).data === "." ||
-                    original === reference.slice(0, position - 1) + "." + reference.slice(position - 1));
-                const draft = typedDot ? original.slice(0, position - 1) + "," + original.slice(position) : original;
-                const formatted = formatAmountDraft(draft, reference);
-                if (formatted !== original) {
-                  const caret = amountDraftCaret(draft, formatted, position);
-                  input.value = formatted;
-                  input.setSelectionRange(caret, caret);
-                }
-                setReference(formatted);
-                setPage(0);
-              }}
-              onPaste={(event) => {
-                // Colagem de um valor completo: conserva o parser monetário já homologado.
-                const input = event.currentTarget;
-                const start = input.selectionStart ?? 0;
-                const end = input.selectionEnd ?? input.value.length;
-                const pasted = event.clipboardData.getData("text");
-                if (start !== 0 || end !== input.value.length) {
-                  // Em edição parcial, aceita dígitos/vírgula; formatos completos exigem substituir o campo.
-                  if (!/^[\d,]+$/.test(pasted)) event.preventDefault();
-                  return;
-                }
-                event.preventDefault();
-                const formatted = normalizeAmountText(pasted);
-                input.value = formatted;
-                input.setSelectionRange(formatted.length, formatted.length);
-                setReference(formatted);
-                setPage(0);
-              }} />
-            {invalidReceived && <p id="grl019-reference-error" className="text-xs text-destructive">Informe um valor positivo com até duas casas decimais.</p>}
-          </div>
-          <div className="min-w-0 space-y-1">
-            <Label htmlFor="grl019-ptax">PTAX negociada (USD)</Label>
-            <Input id="grl019-ptax" inputMode="decimal" placeholder="0,0000" value={ptaxText} disabled={!report}
-              aria-invalid={invalidPtax} aria-describedby={invalidPtax ? "grl019-ptax-error" : undefined}
-              onBlur={() => setPtaxText(normalizePtaxText)}
-              onChange={(event) => { setPtaxText(event.target.value); setPage(0); }} />
-            {invalidPtax && <p id="grl019-ptax-error" className="text-xs text-destructive">Informe uma taxa positiva, até 6 casas.</p>}
-          </div>
-          <div className="col-span-2 min-w-0 space-y-1 sm:col-span-1">
-            <Label htmlFor="grl019-search">Pesquisa global</Label>
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-3 size-4 text-muted-foreground" aria-hidden="true" />
-              <Input id="grl019-search" className="pl-9" placeholder="Pesquisar em todos os campos" value={search} disabled={!report}
-                onChange={(event) => { setSearch(event.target.value); setPage(0); }} />
-            </div>
-          </div>
-          <div className="col-span-2 lg:col-span-1 lg:pt-6">
-            <AdvancedFilterDialog columns={report?.columns ?? []} filters={advanced} onApply={(value) => { setAdvanced(value); setPage(0); }} />
-          </div>
-        </Card>
 
         <Card className="min-w-0 overflow-hidden shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3">
