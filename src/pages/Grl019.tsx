@@ -22,7 +22,7 @@ import { GRL019_LAYOUT } from "@/lib/grl019/layout";
 import type { Grl019Report, ReportColumn } from "@/lib/grl019/report";
 import { buildCandidatos, candidateSearch, listTradings } from "@/lib/grl019/reconcile";
 import type { Grl019Contrato } from "@/lib/grl019/parse";
-import { formatCents, normalizeAmountText, normalizePtaxText, parseAmountCents, parsePtaxMicros, PTAX_SCALE } from "@/lib/grl019/money";
+import { amountDraftCaret, formatAmountDraft, formatCents, normalizeAmountText, normalizePtaxText, parseAmountCents, parsePtaxMicros, PTAX_SCALE } from "@/lib/grl019/money";
 import { availableBalanceCents, distribute, makeAccounts, selectionContext, selectionIssue, tradingIssue, type Reconciliation } from "@/lib/grl019/session";
 import {
   allocationColumnIds, cellText, mergePreferences, normalizeSearch, originalSearchText, preferenceKey, readPreferences, sortCandidates, systemColumns,
@@ -122,7 +122,7 @@ export default function Grl019() {
     .map(({ id, pinned }) => ({ column: columnById.get(id)!, pinned }));
 
   const tradings = useMemo(() => report ? listTradings(report.contratos) : [], [report]);
-  const received = parseAmountCents(reference);
+  const received = parseAmountCents(reference.endsWith(",") ? reference.slice(0, -1) : reference);
   const referenciaCents = received > 0 ? received : null;
   const commonRate = parsePtaxMicros(ptaxText);
   const invalidPtax = !!ptaxText.trim() && commonRate === null;
@@ -357,8 +357,37 @@ export default function Grl019() {
             <Label htmlFor="grl019-reference">Valor recebido (R$)</Label>
             <Input id="grl019-reference" ref={referenceInput} inputMode="decimal" placeholder="R$ 0,00" value={reference} disabled={!report}
               aria-invalid={invalidReceived} aria-describedby={invalidReceived ? "grl019-reference-error" : undefined}
-              onBlur={() => setReference(normalizeAmountText)}
-              onChange={(event) => { setReference(event.target.value); setPage(0); }} />
+              onBlur={() => setReference((value) => normalizeAmountText(value.endsWith(",") ? value.slice(0, -1) : value))}
+              onChange={(event) => {
+                const input = event.currentTarget;
+                const original = input.value;
+                const formatted = formatAmountDraft(original);
+                if (formatted !== original) {
+                  const caret = amountDraftCaret(original, formatted, input.selectionStart ?? original.length);
+                  input.value = formatted;
+                  input.setSelectionRange(caret, caret);
+                }
+                setReference(formatted);
+                setPage(0);
+              }}
+              onPaste={(event) => {
+                // Colagem de um valor completo: conserva o parser monetário já homologado.
+                const input = event.currentTarget;
+                const start = input.selectionStart ?? 0;
+                const end = input.selectionEnd ?? input.value.length;
+                const pasted = event.clipboardData.getData("text");
+                if (start !== 0 || end !== input.value.length) {
+                  // Em edição parcial, aceita dígitos/vírgula; formatos completos exigem substituir o campo.
+                  if (!/^[\d,]+$/.test(pasted)) event.preventDefault();
+                  return;
+                }
+                event.preventDefault();
+                const formatted = normalizeAmountText(pasted);
+                input.value = formatted;
+                input.setSelectionRange(formatted.length, formatted.length);
+                setReference(formatted);
+                setPage(0);
+              }} />
             {invalidReceived && <p id="grl019-reference-error" className="text-xs text-destructive">Informe um valor positivo com até duas casas decimais.</p>}
           </div>
           <div className="min-w-0 space-y-1">

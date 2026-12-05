@@ -100,7 +100,7 @@ CONTRATO CLIENTE, PTAX e REAIS não têm equivalência direta integral comprovad
 
 Uma tela desktop-first no padrão visual existente, com navegação independente de GRL053, importação, filtros compactos, KPIs, tabela paginada, seleção por checkbox, painel de detalhes e exportação. Não redesenhar o módulo existente.
 
-- Entrada de valor de referência em BRL e seletor pesquisável Trading / Cliente, ambos de acesso rápido. Campo PTAX negociada livre para a conferência de USD; permitir taxa específica por alocação quando necessário, sem alterar taxas já confirmadas.
+- Entrada de valor de referência em BRL e seletor pesquisável Trading / Cliente, ambos de acesso rápido. O valor recebido aplica os separadores de milhar durante a digitação, usa vírgula para os centavos e completa duas casas decimais ao sair do campo. Digitar 1000000 significa R$ 1.000.000,00, sem deslocar os dígitos para centavos. Campo PTAX negociada livre para a conferência de USD; permitir taxa específica por alocação quando necessário, sem alterar taxas já confirmadas.
 - Busca por agricultor, código/CPF/CNPJ, contrato MX, contrato vinculado, trading; demais filtros por safra, produto, moeda, datas do ERP, status e faixa de valor.
 - Grid: seleção, situação, agricultor, contrato MX, trading vinculada, contrato vinculado, moeda, valor negociado/vinculado, valor comparável quando conhecido, diferença e valor atribuído. Dados auxiliares no drawer.
 - KPIs: referência ativa, valor distribuído, diferença restante, número de contratos selecionados/confirmados e pendências. Distinguir totais da referência e totais da sessão; KPIs de resultados refletem os filtros sem alterar a referência ativa.

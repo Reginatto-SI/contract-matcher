@@ -42,6 +42,28 @@ export function ptaxInput(micros: number) {
   return `${digits.slice(0, -6)},${fraction}`;
 }
 
+/** Agrupa os reais durante a digitação, sem deslocar dígitos para os centavos. */
+export function formatAmountDraft(text: string) {
+  const raw = text.replace(/\./g, "");
+  if (!/^\d+(?:,\d{0,2})?$/.test(raw)) return text;
+  const [integer, fraction] = raw.split(",");
+  const grouped = integer.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  return fraction === undefined ? grouped : `${grouped},${fraction}`;
+}
+
+/** Mantém a posição lógica do cursor quando os separadores de milhar mudam. */
+export function amountDraftCaret(original: string, formatted: string, caret: number) {
+  if (original === formatted) return caret;
+  const logical = original.slice(0, caret).replace(/\./g, "").length;
+  let position = 0;
+  let seen = 0;
+  while (position < formatted.length && seen < logical) {
+    if (formatted[position] !== ".") seen++;
+    position++;
+  }
+  return position;
+}
+
 /** Reformata ao sair do campo; texto inválido é mantido para o operador corrigir. */
 export const normalizeAmountText = (text: string) => {
   const cents = parseAmountCents(text);
