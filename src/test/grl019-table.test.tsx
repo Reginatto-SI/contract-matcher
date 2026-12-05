@@ -141,9 +141,14 @@ it("filtra campos ocultos, ordena antes da paginação e preserva a análise se 
   fireEvent.change(screen.getByLabelText("Pesquisa global"), { target: { value: "" } });
 
   fireEvent.click(screen.getByRole("button", { name: "Mais filtros" }));
-  const advanced = screen.getByRole("dialog", { name: "Mais filtros" });
-  fireEvent.change(within(advanced).getByLabelText("Produto"), { target: { value: "soja" } });
+  const advanced = screen.getByRole("dialog", { name: "Filtros avançados" });
+  fireEvent.click(within(advanced).getByRole("button", { name: /^Produto/ }));
+  fireEvent.change(screen.getByLabelText("Pesquisar produto"), { target: { value: "soja" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: "Soja" }));
+  fireEvent.keyDown(screen.getByLabelText("Pesquisar produto"), { key: "Escape" });
+  fireEvent.keyDown(within(advanced).getByRole("tab", { name: "Financeiro" }), { key: "Enter" });
   fireEvent.change(within(advanced).getByLabelText("Moeda"), { target: { value: "USD" } });
+  fireEvent.keyDown(within(advanced).getByRole("tab", { name: "Período" }), { key: "Enter" });
   const dateField = within(advanced).getByLabelText("Campo de data");
   const dateOption = within(dateField).getByRole<HTMLOptionElement>("option", { name: "DATA EMISSÃO" });
   fireEvent.change(dateField, { target: { value: dateOption.value } });
@@ -402,12 +407,13 @@ it("filtra vários cadastros de trading sem alterar o contexto financeiro da sel
   rows[3][10] = "2003 - CARGILL AGRICOLA SA";
   submitImport(openImport(), spreadsheet("multi-tradings.xlsx", headers, rows));
   await screen.findByRole("heading", { name: "multi-tradings.xlsx" });
-  const trigger = screen.getByRole("button", { name: /Trading \/ Cliente/ });
+  const filters = within(screen.getByRole("region", { name: "Filtros de contratos" }));
+  const trigger = filters.getByRole("button", { name: /Trading \/ Armazém vinculado/ });
   const checkbox = (id: string) => screen.getByRole("checkbox", { name: new RegExp(`^Selecionar contrato ${id} `) });
   const candidates = () => screen.getByText("Contratos candidatos", { selector: "dt" }).nextElementSibling;
   expect(candidates()).toHaveTextContent("4");
   fireEvent.click(trigger);
-  const search = screen.getByLabelText("Pesquisar trading ou cliente");
+  const search = screen.getByLabelText("Pesquisar trading / armazém vinculado");
   fireEvent.change(search, { target: { value: "cargill" } });
   fireEvent.click(screen.getByRole("checkbox", { name: "2003 - CARGILL AGRICOLA SA" }));
   expect(checkbox("301")).toBeVisible();
@@ -415,7 +421,7 @@ it("filtra vários cadastros de trading sem alterar o contexto financeiro da sel
   expect(screen.queryByRole("checkbox", { name: /^Selecionar contrato 302 / })).not.toBeInTheDocument();
   expect(candidates()).toHaveTextContent("2");
   fireEvent.click(screen.getByRole("button", { name: "Selecionar todos os resultados" }));
-  expect(trigger).toHaveTextContent("2 clientes selecionados");
+  expect(trigger).toHaveTextContent("2 selecionados");
   expect(checkbox("302")).toBeVisible();
   expect(screen.queryByRole("checkbox", { name: /^Selecionar contrato 303 / })).not.toBeInTheDocument();
   expect(candidates()).toHaveTextContent("3");
@@ -425,7 +431,7 @@ it("filtra vários cadastros de trading sem alterar o contexto financeiro da sel
   fireEvent.click(screen.getByRole("button", { name: "Desmarcar todos os resultados" }));
   expect(candidates()).toHaveTextContent("3");
   fireEvent.keyDown(search, { key: "Escape" });
-  await waitFor(() => expect(screen.queryByLabelText("Pesquisar trading ou cliente")).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.queryByLabelText("Pesquisar trading / armazém vinculado")).not.toBeInTheDocument());
 
   fireEvent.change(screen.getByLabelText("Valor recebido (R$)"), { target: { value: "45,00" } });
   fireEvent.click(checkbox("301"));
@@ -440,8 +446,8 @@ it("filtra vários cadastros de trading sem alterar o contexto financeiro da sel
   expect(checkbox("301")).toBeChecked();
   expect(checkbox("304")).toBeChecked();
   expect(checkbox("303")).toBeDisabled();
-  fireEvent.keyDown(screen.getByLabelText("Pesquisar trading ou cliente"), { key: "Escape" });
-  await waitFor(() => expect(screen.queryByLabelText("Pesquisar trading ou cliente")).not.toBeInTheDocument());
+  fireEvent.keyDown(screen.getByLabelText("Pesquisar trading / armazém vinculado"), { key: "Escape" });
+  await waitFor(() => expect(screen.queryByLabelText("Pesquisar trading / armazém vinculado")).not.toBeInTheDocument());
   fireEvent.click(screen.getByRole("button", { name: "Limpar seleção" }));
   expect(checkbox("303")).toBeEnabled();
   expect(candidates()).toHaveTextContent("4");
@@ -492,3 +498,125 @@ it("aplica a máscara do valor recebido durante a digitação sem mudar reais pa
   expect(input).toHaveAttribute("aria-invalid", "true");
   expect(cloud.history).toHaveLength(0);
 }, 15_000);
+
+it("combina filtros exatos, diferencia homônimos e limpa a pesquisa mantendo o recebimento e a seleção", async () => {
+  await renderModule();
+  const filterHeaders = [...headers, "COD.EMPRESA", "ANO SAFRA"];
+  const makeRow = (id: string, code: string, trading: string, product: string, season: string, amount = 1500) => {
+    const row = contract(id, amount, "", "R$", 46000, product);
+    row[2] = code;
+    row[3] = "Ana Costa fictícia";
+    row[10] = trading;
+    row[headers.length] = "021";
+    row[headers.length + 1] = season;
+    return row;
+  };
+  const rows = [
+    makeRow("00021", "0001", "100 - Armazém Modelo", "Milho", "2026", 2000),
+    makeRow("00022", "0002", "101 - Armazém Modelo", "Milho", "2026"),
+    makeRow("00023", "0001", "100 - Armazém Modelo", "Soja", "2025"),
+    makeRow("00024", "0002", "300 - Armazém Externo", "Milho", "2026"),
+  ];
+  submitImport(openImport(), spreadsheet("filtros-exatos.xlsx", filterHeaders, rows));
+  await screen.findByRole("heading", { name: "filtros-exatos.xlsx" });
+
+  const table = screen.getByRole("table");
+  const candidates = () => screen.getByText("Contratos candidatos", { selector: "dt" }).nextElementSibling;
+  const row = (id: string) => within(table).getByRole("row", { name: new RegExp(id) });
+  expect(within(table).getByRole("button", { name: "Trading / Armazém vinculado" }))
+    .toHaveAttribute("title", "Coluna AT do GRL019 · CLIFOR CONTR. VINCULADO");
+
+  const filters = within(screen.getByRole("region", { name: "Filtros de contratos" }));
+  fireEvent.click(filters.getByRole("button", { name: /^Trading \/ Armazém vinculado/ }));
+  const tradingSearch = screen.getByLabelText("Pesquisar trading / armazém vinculado");
+  fireEvent.change(tradingSearch, { target: { value: "modelo" } });
+  fireEvent.click(screen.getByRole("button", { name: "Selecionar todos os resultados" }));
+  expect(candidates()).toHaveTextContent("3");
+  fireEvent.keyDown(tradingSearch, { key: "Escape" });
+
+  const farmerButton = screen.getByRole("button", { name: /^Agricultor \/ Razão social/ });
+  fireEvent.click(farmerButton);
+  const farmerSearch = screen.getByLabelText("Pesquisar agricultor / razão social");
+  fireEvent.change(farmerSearch, { target: { value: "0002" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: /Ana Costa fictícia.*CLIFOR 0002/ }));
+  expect(candidates()).toHaveTextContent("1");
+  expect(farmerButton).toHaveTextContent("CLIFOR 0002");
+  expect(row("00022")).toBeVisible();
+  fireEvent.change(farmerSearch, { target: { value: "Ana Costa" } });
+  expect(screen.getAllByRole("checkbox", { name: /Ana Costa fictícia/ })).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: "Selecionar todos os resultados" }));
+  expect(candidates()).toHaveTextContent("3");
+  expect(farmerButton).toHaveTextContent("2 selecionados");
+  fireEvent.keyDown(farmerSearch, { key: "Escape" });
+
+  fireEvent.click(screen.getByRole("button", { name: "Mais filtros" }));
+  const modal = () => within(screen.getByRole("dialog", { name: "Filtros avançados" }));
+  const tab = (name: string) => fireEvent.keyDown(modal().getByRole("tab", { name }), { key: "Enter" });
+  fireEvent.change(modal().getByLabelText("Contrato MX"), { target: { value: "0002" } });
+  fireEvent.click(modal().getByRole("button", { name: /^Produto/ }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Milho" }));
+  fireEvent.keyDown(screen.getByLabelText("Pesquisar produto"), { key: "Escape" });
+  tab("Financeiro");
+  fireEvent.change(modal().getByLabelText("Valor negociado mínimo"), { target: { value: "-2000,20" } });
+  expect(modal().getByLabelText("Valor negociado mínimo")).toHaveValue("-2.000,20");
+  fireEvent.change(modal().getByLabelText("Valor negociado mínimo"), { target: { value: "1200,00" } });
+  expect(modal().getByLabelText("Valor negociado mínimo")).toHaveValue("1.200,00");
+  tab("Contratos");
+  expect(modal().getByLabelText("Contrato MX")).toHaveValue("0002");
+  expect(modal().getByRole("button", { name: /^Produto/ })).toHaveTextContent("Milho");
+  fireEvent.click(modal().getByRole("button", { name: "Aplicar filtros" }));
+  expect(candidates()).toHaveTextContent("2");
+
+  fireEvent.click(screen.getByRole("button", { name: "Mais filtros (3)" }));
+  fireEvent.click(modal().getByRole("button", { name: "Limpar filtros" }));
+  fireEvent.click(modal().getByRole("button", { name: "Cancelar" }));
+  expect(screen.getByRole("button", { name: "Mais filtros (3)" })).toBeVisible();
+  expect(candidates()).toHaveTextContent("2");
+
+  fireEvent.change(screen.getByLabelText("Valor recebido (R$)"), { target: { value: "1500,00" } });
+  fireEvent.change(screen.getByLabelText("PTAX negociada (USD)"), { target: { value: "5,20" } });
+  fireEvent.click(within(row("00022")).getByRole("checkbox"));
+  fireEvent.change(within(row("00022")).getByRole("textbox", { name: /Valor a conciliar/ }), { target: { value: "800,00" } });
+  fireEvent.click(screen.getByRole("button", { name: "Remover filtro de Produto" }));
+  expect(screen.getByRole("button", { name: "Mais filtros (2)" })).toBeVisible();
+
+  fireEvent.click(screen.getByRole("button", { name: "Limpar filtros" }));
+  expect(screen.queryByRole("list", { name: "Filtros ativos" })).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Valor recebido (R$)")).toHaveValue("1.500,00");
+  expect(screen.getByLabelText("PTAX negociada (USD)")).toHaveValue("5,20");
+  expect(within(row("00022")).getByRole("checkbox")).toBeChecked();
+  expect(within(row("00022")).getByRole("textbox", { name: /Valor a conciliar/ })).toHaveValue("800,00");
+
+  fireEvent.click(farmerButton);
+  fireEvent.click(screen.getByRole("checkbox", { name: /Ana Costa fictícia.*CLIFOR 0001/ }));
+  fireEvent.keyDown(screen.getByLabelText("Pesquisar agricultor / razão social"), { key: "Escape" });
+  fireEvent.click(screen.getByRole("button", { name: "Ver selecionados" }));
+  expect(row("00022")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Voltar à pesquisa" }));
+
+  const replacement = makeRow("00025", "0003", "400 - Nova trading", "Trigo", "2027");
+  replacement[3] = "Bruno fictício";
+  submitImport(openImport(), spreadsheet("substituto-filtros.xlsx", filterHeaders, [replacement]));
+  await screen.findByRole("heading", { name: "substituto-filtros.xlsx" });
+  expect(screen.queryByRole("list", { name: "Filtros ativos" })).not.toBeInTheDocument();
+  expect(row("00025")).toBeVisible();
+  expect(screen.queryByRole("region", { name: "Resumo da conciliação" })).not.toBeInTheDocument();
+}, 20_000);
+
+it("atualiza os quatro KPIs sobre a busca filtrada, inclusive quando a coluna da pesquisa está oculta", async () => {
+  await renderModule();
+  const linked = contract("771", 100, "Padrão local");
+  const usd = contract("772", 10, "Filtro interno fictício", "USD");
+  const unlinked = contract("773", 600, "Sem vínculo");
+  unlinked[10] = "";
+  submitImport(openImport(), spreadsheet("indicadores.xlsx", headers, [linked, usd, unlinked]));
+  await screen.findByRole("heading", { name: "indicadores.xlsx" });
+  fireEvent.change(screen.getByLabelText("Valor recebido (R$)"), { target: { value: "100,00" } });
+  const metrics = () => ["Contratos candidatos", "Valor exato", "Sem vínculo", "USD sem PTAX"]
+    .map((label) => screen.getByText(label, { selector: "dt", exact: true }).nextElementSibling?.textContent);
+  expect(metrics()).toEqual(["2", "1", "1", "1"]);
+  fireEvent.change(screen.getByLabelText("Pesquisa global"), { target: { value: "Filtro interno fictício" } });
+  expect(metrics()).toEqual(["1", "0", "0", "1"]);
+  fireEvent.click(screen.getByRole("button", { name: "Remover filtro de Pesquisa global" }));
+  expect(metrics()).toEqual(["2", "1", "1", "1"]);
+});

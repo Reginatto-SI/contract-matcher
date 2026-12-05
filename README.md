@@ -30,6 +30,8 @@ Ambos os módulos processam arquivos em memória no navegador. Ao sair com uma a
 
 O GRL019 guarda no Lovable Cloud o último relatório importado, as conciliações, os estornos e as preferências de colunas (Fase 3). A exportação Excel da Fase 4 usa o histórico confirmado e gera o arquivo no navegador. Use **Exportar Excel** após confirmar ou selecione as conciliações desejadas no **Histórico** para consolidá-las. O layout contém resumo por agricultor e detalhamento de contratos, com valores brutos conciliados e PTAX histórica. A proposta aguarda homologação do financeiro. [Excel demonstrativo com dados fictícios](docs/exemplos/GRL019-demonstrativo.xlsx) · [PRD-06](docs/PRD/PRD-06%20%E2%80%94%20Concilia%C3%A7%C3%A3o%20Banc%C3%A1ria%20GRL019%20%28V1%29.md)
 
+No GRL019, **Histórico** e **Importar GRL019** ficam no cabeçalho. Combine **Trading / Armazém vinculado**, **Agricultor / Razão social** e pesquisa global com as abas **Contratos**, **Período** e **Financeiro** em **Mais filtros**. A ação **Limpar filtros** mantém a seleção de contratos, a distribuição, o valor recebido e a PTAX.
+
 A Central e o GRL053 têm acesso direto. O GRL019 pede apenas a senha única da equipe, validada no servidor. O procedimento de rotação da Fase 3 revoga a geração anterior antes de um novo login. A migration incremental e a atualização de `team-login` ainda precisam ser aplicadas e homologadas no Lovable Cloud conforme o PRD-06.
 
 ## 2. Fluxo da Aplicação — GRL053
