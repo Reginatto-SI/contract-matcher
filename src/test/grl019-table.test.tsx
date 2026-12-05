@@ -376,3 +376,58 @@ it("preserva valor e seleção quando a gravação da conciliação falha", asyn
   await waitFor(() => expect(reference).toHaveValue(""));
   expect(cloud.history).toHaveLength(1);
 }, 15_000);
+
+it("filtra vários cadastros de trading sem alterar o contexto financeiro da seleção", async () => {
+  await renderModule();
+  const rows = [contract("301", 30), contract("302", 20), contract("303", 10), contract("304", 15)];
+  rows[0][10] = "2003 - CARGILL AGRICOLA SA";
+  rows[1][10] = "43397 - CARGILL AGRICOLA SA";
+  rows[2][10] = "6000 - OUTRA TRADING";
+  rows[3][10] = "2003 - CARGILL AGRICOLA SA";
+  submitImport(openImport(), spreadsheet("multi-tradings.xlsx", headers, rows));
+  await screen.findByRole("heading", { name: "multi-tradings.xlsx" });
+  const trigger = screen.getByRole("button", { name: /Trading \/ Cliente/ });
+  const checkbox = (id: string) => screen.getByRole("checkbox", { name: new RegExp(`^Selecionar contrato ${id} `) });
+  const candidates = () => screen.getByText("Contratos candidatos", { selector: "dt" }).nextElementSibling;
+  expect(candidates()).toHaveTextContent("4");
+  fireEvent.click(trigger);
+  const search = screen.getByLabelText("Pesquisar trading ou cliente");
+  fireEvent.change(search, { target: { value: "cargill" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: "2003 - CARGILL AGRICOLA SA" }));
+  expect(checkbox("301")).toBeVisible();
+  expect(checkbox("304")).toBeVisible();
+  expect(screen.queryByRole("checkbox", { name: /^Selecionar contrato 302 / })).not.toBeInTheDocument();
+  expect(candidates()).toHaveTextContent("2");
+  fireEvent.click(screen.getByRole("button", { name: "Selecionar todos os resultados" }));
+  expect(trigger).toHaveTextContent("2 clientes selecionados");
+  expect(checkbox("302")).toBeVisible();
+  expect(screen.queryByRole("checkbox", { name: /^Selecionar contrato 303 / })).not.toBeInTheDocument();
+  expect(candidates()).toHaveTextContent("3");
+  fireEvent.change(search, { target: { value: "outra" } });
+  fireEvent.click(screen.getByRole("button", { name: "Selecionar todos os resultados" }));
+  expect(candidates()).toHaveTextContent("4");
+  fireEvent.click(screen.getByRole("button", { name: "Desmarcar todos os resultados" }));
+  expect(candidates()).toHaveTextContent("3");
+  fireEvent.keyDown(search, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByLabelText("Pesquisar trading ou cliente")).not.toBeInTheDocument());
+
+  fireEvent.change(screen.getByLabelText("Valor recebido (R$)"), { target: { value: "45,00" } });
+  fireEvent.click(checkbox("301"));
+  expect(checkbox("302")).toBeDisabled();
+  expect(checkbox("304")).toBeEnabled();
+  fireEvent.click(checkbox("304"));
+  expect(screen.getByRole("button", { name: "Confirmar conciliação" })).toBeEnabled();
+
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("button", { name: "Limpar filtro" }));
+  expect(trigger).toHaveTextContent("Todas");
+  expect(checkbox("301")).toBeChecked();
+  expect(checkbox("304")).toBeChecked();
+  expect(checkbox("303")).toBeDisabled();
+  fireEvent.keyDown(screen.getByLabelText("Pesquisar trading ou cliente"), { key: "Escape" });
+  await waitFor(() => expect(screen.queryByLabelText("Pesquisar trading ou cliente")).not.toBeInTheDocument());
+  fireEvent.click(screen.getByRole("button", { name: "Limpar seleção" }));
+  expect(checkbox("303")).toBeEnabled();
+  expect(candidates()).toHaveTextContent("4");
+  expect(cloud.history).toHaveLength(0);
+}, 15_000);

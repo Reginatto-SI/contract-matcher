@@ -53,7 +53,7 @@ export default function Grl019() {
   const [storedImport, setStoredImport] = useState<StoredImport | null>(null);
   const report = storedImport?.report ?? null;
   const [importOpen, setImportOpen] = useState(false);
-  const [trading, setTrading] = useState<string | null>(null);
+  const [trading, setTrading] = useState<string[]>([]);
   const [reference, setReference] = useState("");
   const [ptaxText, setPtaxText] = useState("");
   const [search, setSearch] = useState("");
@@ -89,6 +89,8 @@ export default function Grl019() {
       if (request.signal.aborted) return;
       setHistory(rows);
       setStoredImport(latest);
+      const availableTradings = new Set(latest ? listTradings(latest.report.contratos) : []);
+      setTrading((current) => current.filter((item) => availableTradings.has(item)));
       setRevision(loadedRevision);
       clearSelection();
       setPtaxOverrides(new Map());
@@ -163,11 +165,12 @@ export default function Grl019() {
     const matchesAdvanced = makeAdvancedPredicate(advanced, report.columns);
     const query = normalizeSearch(search);
     const matchesContract = candidateSearch(search);
+    const selectedTradings = new Set(trading);
 
     return allCandidates.flatMap((candidate): SessionCandidate[] => {
       const contract = candidate.contrato;
       const draft = distribution.drafts.get(contract);
-      if (onlySelected ? !draft : (trading !== null && contract.trading !== trading) || !matchesAdvanced(contract)) return [];
+      if (onlySelected ? !draft : (selectedTradings.size > 0 && (!contract.trading || !selectedTradings.has(contract.trading))) || !matchesAdvanced(contract)) return [];
       const row: SessionCandidate = {
         ...candidate, rowId: rowIds.get(contract)!, account: accounts.get(contract)!, draft,
         ptaxMicros: rates.get(contract) ?? null, selectionIssue: selectionIssue(contract, accounts.get(contract), context),
@@ -204,7 +207,7 @@ export default function Grl019() {
       if (cloudNeedsReload(error)) setCloud("error");
       throw new Error(`Não foi possível salvar a importação. ${cloudErrorMessage(error)}`);
     }
-    setTrading(null);
+    setTrading([]);
     setAdvanced(emptyFilters);
     setSort(null);
     setPtaxOverrides(new Map());
