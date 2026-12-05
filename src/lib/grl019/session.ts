@@ -104,15 +104,21 @@ function contractDivergences(scope: IdentityScope, confirmed: ContractSnapshot) 
   return fields;
 }
 
-export function makeAccounts(contracts: Grl019Contrato[], history: Reconciliation[], columns: ReportColumn[] = []) {
-  const scopes = contracts.map((contract) => ({
-    contract,
-    owner: JSON.stringify([normalizeId(contract.codClifor), contract.cpfCnpj.replace(/\D/g, ""),
-      contract.codClifor || contract.cpfCnpj ? "" : normalizeId(contract.agricultor)]),
-    code: normalizeCode(String(getCol(contract.original, ["COD.EMPRESA"]) ?? "")),
-    name: normalizeId(contract.empresa),
-    number: normalizeCode(contract.contrato),
-  }));
+export function makeAccounts(contracts: Grl019Contrato[], history: Reconciliation[], columns: ReportColumn[] = [],
+  approvedKeys?: (string | null)[]) {
+  const companyColumn = columns.find(({ key }) => typeof key === "string" && normalizeId(key) === "COD.EMPRESA")?.key;
+  const scopes = contracts.map((contract) => {
+    const rawCode = companyColumn && Object.prototype.hasOwnProperty.call(contract.original, companyColumn)
+      ? contract.original[companyColumn] : getCol(contract.original, ["COD.EMPRESA"]);
+    return {
+      contract,
+      owner: JSON.stringify([normalizeId(contract.codClifor), contract.cpfCnpj.replace(/\D/g, ""),
+        contract.codClifor || contract.cpfCnpj ? "" : normalizeId(contract.agricultor)]),
+      code: normalizeCode(String(rawCode ?? "")),
+      name: normalizeId(contract.empresa),
+      number: normalizeCode(contract.contrato),
+    };
+  });
   const imported = byContractNumber(scopes, ({ number }) => number);
 
   const ledger = new Map<string, LedgerEntry>();
@@ -147,13 +153,15 @@ export function makeAccounts(contracts: Grl019Contrato[], history: Reconciliatio
   const ambiguousTrading = duplicates("CLIFOR CONTR. VINCULADO");
   const accounts = new Map<Grl019Contrato, ContractAccount>();
 
-  for (const scope of scopes) {
+  for (const [index, scope] of scopes.entries()) {
     const { contract, code, name, number } = scope;
+    const approvedKey = approvedKeys?.[index];
     const peers = imported.get(number)!;
     const currentMatches = peers.filter((peer) => code && peer.code ? code === peer.code : !!name && name === peer.name);
-    const candidates = historical.get(number) ?? [];
+    // A chave aprovada mantém a associação mesmo quando o snapshot legado guardava apenas o nome antigo.
+    const candidates = approvedKey ? [] : historical.get(number) ?? [];
     const previousMatches = candidates.filter((entry) => matchesLedger(scope, entry));
-    const previous = previousMatches[0];
+    const previous = approvedKey ? ledger.get(approvedKey) : previousMatches[0];
     // Com código ausente em algum lado, um nome novo só é seguro se o registro anterior
     // tiver uma associação inequívoca a outro contrato neste mesmo relatório.
     const unresolved = candidates.some((entry) => {
@@ -169,7 +177,8 @@ export function makeAccounts(contracts: Grl019Contrato[], history: Reconciliatio
     else if (ambiguousLayout) issue = "O relatório contém cabeçalhos financeiros ou de identificação duplicados.";
     else if ((!code && !name) || !number) issue = "Informe um relatório com cooperativa e contrato identificados.";
     else if (currentMatches.length > 1) issue = "O contrato aparece mais de uma vez na mesma cooperativa.";
-    else if (previousMatches.length > 1 || unresolved || (previous && peers.filter((peer) => matchesLedger(peer, previous)).length > 1)) {
+    else if (!approvedKey && (previousMatches.length > 1 || unresolved ||
+      (previous && peers.filter((peer) => matchesLedger(peer, previous)).length > 1))) {
       issue = "Identificação ambígua ante o histórico. Confira o código da cooperativa e o número do contrato.";
     } else if (!contract.moeda) issue = "Moeda do contrato não reconhecida.";
     else if (units === null || units <= 0 || !Number.isSafeInteger(units)) issue = "Valor de negociação inválido para conciliação.";
@@ -181,7 +190,7 @@ export function makeAccounts(contracts: Grl019Contrato[], history: Reconciliatio
 
     const id = normalizeId(contract.contrato);
     const snapshot: ContractSnapshot = {
-      key: previous?.snapshot.key ?? JSON.stringify(code ? ["code", code, id] : ["name", name, id]),
+      key: approvedKey ?? previous?.snapshot.key ?? JSON.stringify(code ? ["code", code, id] : ["name", name, id]),
       contract: contract.contrato, company: contract.empresa, companyCode: code || previous?.code || "", identity: scope.owner,
       currency: contract.moeda, negotiatedCents: cents, linkedContract: contract.contratoVinculado, trading: contract.trading,
     };

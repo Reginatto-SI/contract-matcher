@@ -30,7 +30,7 @@ Ambos os módulos processam arquivos em memória no navegador. Ao sair com uma a
 
 O GRL019 guarda no Lovable Cloud o último relatório importado, as conciliações, os estornos e as preferências de colunas (Fase 3). A exportação financeira (Fase 4) pertence a fase posterior do [PRD-06](docs/PRD/PRD-06%20%E2%80%94%20Concilia%C3%A7%C3%A3o%20Banc%C3%A1ria%20GRL019%20%28V1%29.md).
 
-A Central e o GRL053 têm acesso direto. O GRL019 pede apenas a senha única da equipe, validada no servidor, sem e-mail, cadastro ou perfis; trocar a senha encerra as sessões anteriores.
+A Central e o GRL053 têm acesso direto. O GRL019 pede apenas a senha única da equipe, validada no servidor. O procedimento de rotação da Fase 3 revoga a geração anterior antes de um novo login. A migration incremental e a atualização de `team-login` ainda precisam ser aplicadas e homologadas no Lovable Cloud conforme o PRD-06.
 
 ## 2. Fluxo da Aplicação — GRL053
 
@@ -239,3 +239,7 @@ npm run build
 npm run lint
 npm run test
 ```
+
+### Validação local da persistência GRL019
+
+Execute `node scripts/test-grl019-db.mjs` com Docker disponível. O script cria um PostgreSQL 17 descartável, sem rede, aplica as migrations e valida regras financeiras e permissões com dados sintéticos. O Drizzle mantém a declaração de tabelas em `drizzle/schema.ts`. Funções, privilégios e transições de dados ficam no SQL incremental. Os snapshots vazios de 0000 e 0001 são preservados como histórico. O snapshot 0002 representa o esquema resultante usado para gerar migrations futuras.

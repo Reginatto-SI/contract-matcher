@@ -1,0 +1,254 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+
+// O servidor deste teste é sempre novo, sem rede, e recebe somente fixtures sintéticas.
+const container = `grl019-test-${randomUUID()}`;
+const dockerHost = "unix:///var/run/docker.sock";
+function docker(args, input = "") {
+  return new Promise((resolve, reject) => {
+    const child = spawn("docker", [`--host=${dockerHost}`, ...args], { stdio: ["pipe", "pipe", "pipe"] });
+    let output = "";
+    let diagnostic = "";
+    child.stdout.on("data", (data) => { output += data; });
+    child.stderr.on("data", (data) => { diagnostic += data; });
+    child.stdin.on("error", () => {});
+    child.on("error", reject);
+    child.on("close", (code) => code === 0 ? resolve(output.trim()) : reject(new Error(diagnostic.trim())));
+    child.stdin.end(input);
+  });
+}
+const sql = (statement, transaction = false) => docker([
+  "exec", "-i", container, "psql", "-XqAt", "-U", "postgres", "-v", "ON_ERROR_STOP=1",
+  ...(transaction ? ["--single-transaction"] : []),
+], statement);
+const literal = (value) => value == null ? "NULL"
+  : "'" + (typeof value === "string" ? value : JSON.stringify(value)).replaceAll("'", "''") + "'";
+const user = "00000000-0000-4000-8000-000000000100";
+const oldSession = "00000000-0000-4000-8000-000000000200";
+const session = "00000000-0000-4000-8000-000000000201";
+const generation = "00000000-0000-4000-8000-000000000300";
+const nextGeneration = "00000000-0000-4000-8000-000000000301";
+const legacyImport = "00000000-0000-4000-8000-000000000400";
+const firstImport = "00000000-0000-4000-8000-000000000401";
+const secondImport = "00000000-0000-4000-8000-000000000402";
+const claims = (id, extra = {}) => ({
+  sub: user, email: "equipe@jm-contratos.app", session_id: id, ...extra,
+});
+const role = (name, statement, jwt = {}) =>
+  sql(`SET ROLE ${name}; SET request.jwt.claims TO ${literal(jwt)}; ${statement}`);
+const auth = (statement) => role("authenticated", statement, claims(session));
+const service = (statement) => role("service_role", statement);
+const revision = () => auth("SELECT public.grl019_data_revision()->>'revision';");
+
+function contract(id, options = {}) {
+  const { company = "Cooperativa A", code = "004", currency = "R$", aj = 100, trading = "Trading A", linked = "201", owner = "21" } = options;
+  return {
+    original: {
+      "CONTRATO": id, "EMPRESA": company, "COD.EMPRESA": code, "MOEDA": currency, "VALOR NEGOCIAÇÃO": aj,
+      "CLIFOR CONTR. VINCULADO": trading, "CONTRATO VINCULADO": linked, "COD.CLIFOR": owner,
+      "TP FATURAMENTO": "RECEBIMENTO",
+    },
+    // O cadastro precisa usar as colunas da origem, mesmo se campos derivados discordarem.
+    contrato: id, empresa: "empresa inventada", valorNegociacaoCents: 123456789, moeda: "EUR", trading: "Trading inventada",
+  };
+}
+function report(rows, compact = false) {
+  const columns = Object.keys(rows[0].original).map((label) => ({ label, key: label }));
+  const base = { columns, contratos: rows, arquivo: "synthetic.xlsx" };
+  return compact ? { ...base, originalEncoding: "columns", contratos: rows.map((row) => ({
+    ...row, original: columns.map(({ key }) => row.original[key] ?? null),
+  })) } : base;
+}
+const importReport = (id, previous, rev, rows, compact = false) => auth(`SELECT public.grl019_registrar_importacao(
+  ${literal(id)}, 'synthetic.xlsx', ${rows.length}, ${rows.length}, 0, ${literal(JSON.stringify(report(rows, compact)))}, ${literal(previous)}, ${literal(rev)});`)
+  .then(JSON.parse).then((saved) => {
+    const keys = Array(rows.length).fill(null);
+    for (const [key, pos] of Object.entries(saved.keys)) keys[pos] = key;
+    return { ...saved, keys };
+  });
+const confirm = (id, amount, lines, importId, rev) => auth(`SELECT public.grl019_confirmar(
+  ${literal(id)}, ${amount}, ${literal(lines)}::jsonb, ${literal(importId)}, ${literal(rev)});`).then(JSON.parse);
+const allocation = (key, cents, units = cents, ptaxMicros = null) => ({ key, brlCents: cents, units, ptaxMicros });
+const keyOf = (code, id) => JSON.stringify(["code", code, id]);
+
+const stubs = `
+  CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;
+  CREATE SCHEMA auth;
+  CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $$
+    SELECT coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb
+  $$;
+  CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT (auth.jwt()->>'sub')::uuid $$;
+  GRANT USAGE ON SCHEMA auth TO anon, authenticated, service_role;
+`;
+const legacyKey = keyOf("4", "LEGACY");
+const legacySnapshot = {
+  key: legacyKey, contract: "LEGACY", company: "Cooperativa A", companyCode: "4", identity: '["21","",""]',
+  currency: "BRL", negotiatedCents: 10000, linkedContract: "201", trading: "Trading A",
+};
+const legacyRows = [contract("LEGACY")];
+const legacyAllocations = [{ contract: legacySnapshot, brlCents: 4000, units: 4000, ptaxMicros: null }];
+
+try {
+  await docker(["run", "-d", "--rm", "--name", container, "--network", "none", "--tmpfs", "/var/lib/postgresql/data",
+    "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "postgres:17"]);
+  let ready = false;
+  for (let i = 0; i < 50; i++) {
+    try {
+      // A instância transitória do initdb só escuta no socket Unix.
+      await docker(["exec", container, "pg_isready", "-h", "127.0.0.1"]);
+      ready = true;
+      break;
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
+  assert.ok(ready, "Postgres local não iniciou");
+  await sql(stubs);
+  for (const file of ["0000_grl019_conciliacoes", "0001_grl019_persistencia_completa"]) {
+    await sql(await readFile(new URL(`../drizzle/migrations/${file}.sql`, import.meta.url), "utf8"), true);
+  }
+  await sql(`
+    INSERT INTO public.grl019_auth_state (id, version, user_id) VALUES (1, 'old', ${literal(user)});
+    INSERT INTO public.grl019_imports (id, arquivo, report, recebimentos, total_arquivo)
+      VALUES (${literal(legacyImport)}, 'legacy', ${literal(JSON.stringify(report(legacyRows)))}, 1, 1);
+    INSERT INTO public.grl019_contratos (key, contract, company, currency, negotiated_units, trading, import_id)
+      VALUES (${literal(legacyKey)}, 'LEGACY', 'Cooperativa A', 'BRL', 10000, 'Trading A', ${literal(legacyImport)});
+    INSERT INTO public.grl019_conciliacoes (id, received_cents, allocations)
+      VALUES ('legacy-payment', 4000, ${literal(legacyAllocations)});
+  `);
+  const oldClaims = claims(oldSession, { app_metadata: { pwv: "old" } });
+  assert.equal(await role("authenticated", "SELECT public.grl019_session_ok();", oldClaims), "t");
+  await sql(await readFile(new URL("../drizzle/migrations/0002_grl019_hardening.sql", import.meta.url), "utf8"), true);
+  assert.equal(await role("authenticated", "SELECT public.grl019_session_ok();", oldClaims), "f");
+  assert.equal(await sql("SELECT count(*) FROM public.grl019_conciliacoes;"), "1");
+
+  await assert.rejects(auth(`SELECT public.grl019_rotate_team_sessions('${generation}');`), /permission denied/);
+  await service(`SELECT public.grl019_rotate_team_sessions('${generation}');`);
+  await assert.rejects(service(`SELECT public.grl019_begin_team_login('${nextGeneration}', 'test');`), /grl019_login_disabled/);
+  const attempts = await Promise.all(Array.from({ length: 11 }, () =>
+    service(`SELECT public.grl019_begin_team_login('${generation}', 'same-ip');`)));
+  assert.equal(attempts.filter(Boolean).length, 8);
+  const attempt = attempts.find(Boolean);
+  await service(`SELECT public.grl019_finish_team_login('${generation}', ${attempt}, '${user}', '${session}');`);
+  await assert.rejects(service(`SELECT public.grl019_finish_team_login('${generation}', ${attempt}, '${user}', gen_random_uuid());`),
+    /grl019_login_disabled/);
+  assert.equal(await auth("SELECT public.grl019_session_ok();"), "t");
+  assert.equal(await role("authenticated", "SELECT count(*) FROM public.grl019_conciliacoes;", oldClaims), "0");
+  await auth("INSERT INTO public.grl019_preferencias (columns) VALUES ('[{\"id\":\"original\",\"visible\":true}]');");
+  assert.equal(await auth("SELECT columns->0->>'id' FROM public.grl019_preferencias;"), "original");
+  assert.deepEqual(JSON.parse(await auth("SELECT public.grl019_data_revision();")), {
+    revision: "0", importId: legacyImport, sessionId: session, preferences: [{ id: "original", visible: true }],
+  });
+  assert.equal(await role("authenticated", "SELECT count(*) FROM public.grl019_preferencias;", oldClaims), "0");
+  await assert.rejects(role("anon", "SELECT count(*) FROM public.grl019_conciliacoes;"), /permission denied/);
+  await assert.rejects(auth("UPDATE public.grl019_contratos SET negotiated_units = 50000;"), /permission denied/);
+  await assert.rejects(auth("SELECT * FROM public.grl019_team_sessions;"), /permission denied/);
+  await assert.rejects(service("SELECT * FROM public.grl019_auth_state;"), /permission denied/);
+  await assert.rejects(auth("SELECT public.grl019_confirmar('legacy-rpc', 1, '[]'::jsonb);"), /permission denied/);
+  await assert.rejects(confirm("legacy-attempt", 100, [allocation(legacyKey, 100)], legacyImport, "0"), /grl019_contract_unavailable/);
+
+  const rows = [
+    ...legacyRows, contract("BRL-B", { code: "005", company: "Cooperativa B" }), contract("SAME-NAME", { code: "006" }),
+    contract("NO-CODE", { code: "" }), contract("RENAMED", { company: "Cooperativa Renomeada" }),
+    contract("USD-FULL", { currency: "US$", aj: 1 }), contract("USD-PART", { currency: "USD", aj: 10 }),
+    contract("CONCURRENT", { aj: 10 }), contract("OTHER-TRADING", { trading: "Trading B" }),
+  ];
+  const saved = await importReport(firstImport, legacyImport, "0", rows, true);
+  assert.equal(saved.revision, "1");
+  assert.deepEqual(saved.keys, [legacyKey, keyOf("5", "BRL-B"), keyOf("6", "SAME-NAME"), null, keyOf("4", "RENAMED"),
+    keyOf("4", "USD-FULL"), keyOf("4", "USD-PART"), keyOf("4", "CONCURRENT"), keyOf("4", "OTHER-TRADING")]);
+  const malformed = report(legacyRows, true);
+  malformed.contratos[0].original.pop();
+  await assert.rejects(auth(`SELECT public.grl019_registrar_importacao(gen_random_uuid(), 'malformed.xlsx', 1, 1, 0,
+    ${literal(JSON.stringify(malformed))}, ${literal(firstImport)}, '1');`), /grl019_invalid_import/);
+  assert.equal(await revision(), "1");
+  await assert.rejects(confirm("mixed-company", 200, [allocation(legacyKey, 100), allocation(saved.keys[2], 100)], firstImport, "1"),
+    /grl019_company_mismatch/);
+  await assert.rejects(confirm("mixed-trading", 200, [allocation(legacyKey, 100), allocation(saved.keys[8], 100)], firstImport, "1"),
+    /grl019_trading_mismatch/);
+  await assert.rejects(confirm("fake-units", 100, [allocation(legacyKey, 100, 1)], firstImport, "1"), /grl019_invalid_amount/);
+  await assert.rejects(confirm("legacy-overpay", 6001, [allocation(legacyKey, 6001)], firstImport, "1"), /grl019_insufficient_balance/);
+
+  const fakeSnapshot = { ...allocation(legacyKey, 100), contract: { ...legacySnapshot, currency: "USD", negotiatedCents: 1000000 } };
+  const valid = [fakeSnapshot, allocation(saved.keys[4], 100)];
+  const result = await confirm("official-source", 200, valid, firstImport, "1");
+  assert.deepEqual(result.allocations.find(({ contract }) => contract.key === legacyKey).contract, legacySnapshot);
+  assert.deepEqual(await confirm("official-source", 200, valid, firstImport, "1"), result);
+  await assert.rejects(confirm("official-source", 201, valid, firstImport, "1"), /grl019_id_conflict/);
+
+  await assert.rejects(confirm("usd-wrong-full", 512, [allocation(saved.keys[5], 512, 999999, 5123456)], firstImport, "2"),
+    /grl019_conversion_mismatch/);
+  const usdFull = await confirm("usd-full", 512, [allocation(saved.keys[5], 512, 1000000, 5123456)], firstImport, "2");
+  assert.equal(usdFull.allocations[0].units, 1000000);
+  await assert.rejects(confirm("usd-wrong-part", 100, [allocation(saved.keys[6], 100, 195182, 5123456)], firstImport, "3"),
+    /grl019_conversion_mismatch/);
+  const partial = await confirm("usd-part", 100, [allocation(saved.keys[6], 100, 195181, 5123456)], firstImport, "3");
+  assert.equal(partial.allocations[0].ptaxMicros, 5123456);
+  const undone = JSON.parse(await auth("SELECT public.grl019_estornar('usd-full', '4');"));
+  assert.equal(undone.revision, "5");
+  await confirm("usd-full-again", 512, [allocation(saved.keys[5], 512, 1000000, 5123456)], firstImport, "5");
+
+  const simultaneous = await Promise.allSettled(["parallel-a", "parallel-b"].map((id) =>
+    confirm(id, 800, [allocation(saved.keys[7], 800)], firstImport, "6")));
+  assert.equal(simultaneous.filter(({ status }) => status === "fulfilled").length, 1);
+  assert.match(simultaneous.find(({ status }) => status === "rejected").reason.message, /grl019_history_changed/);
+  await assert.rejects(confirm("overdraw-after-parallel", 800, [allocation(saved.keys[7], 800)], firstImport, "7"),
+    /grl019_insufficient_balance/);
+
+  const changedRows = [contract("LEGACY", { company: "Cooperativa Renomeada" }), contract("USD-PART", { currency: "USD", aj: 10, linked: "999" }),
+    contract("BRL-B", { code: "005", company: "Cooperativa B", owner: "999" }),
+    contract("CONCURRENT", { aj: 11 }), contract("USD-FULL", { currency: "R$", aj: 1, trading: "Trading B" })];
+  const importRace = await Promise.allSettled([
+    importReport(secondImport, firstImport, "7", changedRows),
+    confirm("import-race", 100, [allocation(saved.keys[7], 100)], firstImport, "7"),
+  ]);
+  assert.equal(importRace.filter(({ status }) => status === "fulfilled").length, 1);
+  assert.match(importRace.find(({ status }) => status === "rejected").reason.message, /grl019_history_changed/);
+  const current = importRace[0].status === "fulfilled" ? importRace[0].value
+    : await importReport(secondImport, firstImport, await revision(), changedRows);
+  assert.deepEqual(current.keys, [legacyKey, null, null, null, null]);
+  await assert.rejects(confirm("old-import", 1, [allocation(legacyKey, 1)], firstImport, current.revision), /grl019_stale_import/);
+  await assert.rejects(confirm("blocked-contract", 1, [allocation(saved.keys[6], 1, 2000, 5000000)], secondImport, current.revision),
+    /grl019_contract_unavailable/);
+  await assert.rejects(confirm("absent-contract", 1, [allocation(saved.keys[4], 1)], secondImport, current.revision),
+    /grl019_contract_unavailable/);
+  await assert.rejects(confirm("renamed-overdraw", 5901, [allocation(legacyKey, 5901)], secondImport, current.revision),
+    /grl019_insufficient_balance/);
+  await confirm("renamed-full", 5900, [allocation(legacyKey, 5900)], secondImport, current.revision);
+  assert.equal(await sql("SELECT allocations->0->'contract'->>'company' FROM public.grl019_conciliacoes WHERE id = 'legacy-payment';"), "Cooperativa A");
+
+  const fallbackImport = randomUUID();
+  const fallbackRows = [contract("FALLBACK", { company: "Cooperativa C", code: "" })];
+  const fallback = await importReport(fallbackImport, secondImport, await revision(), fallbackRows, true);
+  assert.deepEqual(fallback.keys, [JSON.stringify(["name", "COOPERATIVA C", "FALLBACK"])]);
+  const unchangedImport = randomUUID();
+  const unchanged = await importReport(unchangedImport, fallbackImport, fallback.revision, fallbackRows, true);
+  assert.deepEqual(unchanged.keys, fallback.keys);
+  assert.equal(await sql("SELECT import_id FROM public.grl019_contratos WHERE contract = 'FALLBACK';"), fallbackImport);
+  assert.equal(await sql("SELECT count(*) FROM public.grl019_imports WHERE report IS NOT NULL OR contract_keys IS NOT NULL;"), "1");
+  await confirm("fallback-payment", 4000, [allocation(fallback.keys[0], 4000)], unchangedImport, unchanged.revision);
+  const codeImport = randomUUID();
+  const identified = await importReport(codeImport, unchangedImport, await revision(), [contract("FALLBACK", { company: "Cooperativa C", code: "7" })]);
+  assert.deepEqual(identified.keys, fallback.keys);
+  const renamedImport = randomUUID();
+  const renamed = await importReport(renamedImport, codeImport, await revision(), [contract("FALLBACK", { company: "Cooperativa Nova", code: "7" })]);
+  assert.deepEqual(renamed.keys, fallback.keys);
+  await assert.rejects(confirm("fallback-overdraw", 6001, [allocation(fallback.keys[0], 6001)], renamedImport, renamed.revision),
+    /grl019_insufficient_balance/);
+
+  const globalAttempts = await Promise.all(Array.from({ length: 36 }, (_, index) =>
+    service(`SELECT public.grl019_begin_team_login('${generation}', 'unique-${index}');`)));
+  assert.equal(globalAttempts.filter(Boolean).length, 33);
+  await service(`SELECT public.grl019_rotate_team_sessions('${nextGeneration}');`);
+  assert.equal(await auth("SELECT public.grl019_session_ok();"), "f");
+  assert.equal(await role("authenticated", "SELECT public.grl019_session_ok();", claims(session, { app_metadata: { pwv: nextGeneration } })), "f");
+  await assert.rejects(auth("SELECT public.grl019_data_revision();"), /grl019_forbidden/);
+  assert.equal(await auth("SELECT count(*) FROM public.grl019_imports;"), "0");
+  await assert.rejects(service(`SELECT public.grl019_finish_team_login('${generation}', ${attempt}, '${user}', gen_random_uuid());`),
+    /grl019_login_disabled/);
+  console.log("Postgres 17 isolado: migrations legadas e incremental, RLS, revogação, rate limit concorrente, cadastro oficial, USD, estorno e concorrência aprovados.");
+} finally {
+  await docker(["stop", container]).catch(() => undefined);
+}

@@ -181,7 +181,7 @@ Decisões encerradas em 04/12/2026: AJ como referência; não calcular fretes/de
 PRD-06 concentra a especificação inicial. Após homologar as pendências, detalhar PRD-07 (importação), PRD-08 (motor), PRD-09 (tela) e PRD-10 (exportação), sem duplicar regras. Atualizar README distinguindo funcionalidades implementadas e planejadas. Nenhum dado pessoal, extrato ou planilha real deve ser incluído no repositório público nesta etapa.
 
 
-## 10. Fase 3 — implementação concluída (04/12/2026)
+## 10. Fase 3 — implementação inicial (04/12/2026)
 
 Acesso
 - Senha única da equipe, somente no GRL019. Validação no servidor com comparação em tempo constante; a senha não fica no código, na documentação nem nos logs.
@@ -204,3 +204,42 @@ Interface
 Pendências
 - Isolamento por cooperativa é lógico (chave do contrato inclui a cooperativa); não há perfis por cooperativa, por decisão de equipe única.
 - Fase 4 (exportação Excel) não iniciada.
+
+
+### Refinamento de segurança da Fase 3
+
+- O cadastro financeiro sai das colunas originais do relatório recebido. O backend determina a chave e o contexto de cooperativa por COD.EMPRESA, com fallback de nome inequívoco. A reimportação confronta identidade, moeda, AJ, AS e AT com o cadastro e o histórico ativos. Divergências, duplicidades e contratos ausentes ficam indisponíveis na revisão vigente. Os registros anteriores e seus snapshots permanecem preservados.
+- As RPCs de confirmação, importação e estorno serializam as alterações da equipe e exigem a revisão lida pelo cliente. A confirmação exige importação vigente, uma cooperativa, uma trading e igualdade exata em centavos. Registra o snapshot canônico do cadastro e aplica a conversão em USD com arredondamento inteiro, incluindo o fechamento pelo teto em BRL. Uma repetição idêntica da confirmação recupera o resultado anterior.
+- O histórico usa páginas ordenadas por data de confirmação e ID, com contagem total. A aplicação verifica a revisão antes e depois da leitura. Contagem incompleta, página com falha ou revisão alterada impede novas gravações até carregar novamente os dados.
+- O login reserva tentativas de forma atômica antes da verificação da senha. A autorização usa o ID da sessão atestada na geração vigente. A rotação revoga a geração anterior imediatamente, inclusive para tokens renovados de sessões antigas.
+
+### Desempenho e uso de recursos
+
+- A importação resolve as chaves em lote. Cada contrato é inserido ou atualizado somente quando o cadastro canônico muda. O mapa de chaves aprovadas no relatório vigente determina a participação de cada contrato. Se o arquivo e a revisão validada coincidirem, a importação reaproveita o mapa e guarda os metadados da operação.
+- As linhas do relatório usam os valores e a ordem das colunas originais, com os cabeçalhos armazenados uma vez. Os relatórios legados continuam legíveis. Ao substituir o relatório vigente, o sistema mantém os metadados dos anteriores, o cadastro contratual e todo o histórico financeiro.
+- O relatório fica em memória durante a sessão da equipe. O servidor devolve a identidade da sessão, a revisão, o ID da importação e as preferências compartilhadas. A revisão inalterada permite reutilizar o histórico completo. Após uma mudança no histórico, o navegador carrega as páginas novamente e reaproveita o relatório se o ID da importação continuar igual. A validação financeira no backend continua obrigatória.
+- O cálculo definitivo agrupa os valores quitados das chaves solicitadas em uma única consulta indexável. Excel, pesquisa, filtros, ordenação, paginação visual, edição de colunas e simulações continuam no navegador.
+
+O benchmark `node scripts/benchmark-grl019-db.mjs 143c769` exercita a versão anterior desta PR. Use `working` no primeiro argumento para testar a versão atual. Ambos geram arquivos sintéticos de 58 colunas em PostgreSQL 17 descartável. O teste contabiliza separadamente inserções e atualizações do cadastro, volume lógico do relatório e do mapa, espaço físico e tempos de consulta com `EXPLAIN ANALYZE`. Os resultados locais não estabelecem limites de carga ou latência da infraestrutura do Lovable Cloud.
+
+| Operação no teste local | 10 mil contratos, antes → depois | 50 mil contratos, antes → depois |
+| --- | ---: | ---: |
+| Importação inicial | 24,41 s → 6,95 s | 672,29 s → 82,52 s |
+| Reimportação idêntica | 39,66 s → 0,37 s | > 120 s → 1,83 s |
+| Reimportação com cinco alterações contratuais | 39,85 s → 10,86 s | > 120 s → 33,75 s |
+| JSON do relatório enviado, antes da compressão HTTP | 21,33 MB → 10,65 MB | 107,15 MB → 53,75 MB |
+| Confirmação de 50 contratos com 1.200 conciliações prévias | 124 ms → 33 ms | 1.303 ms → 33 ms |
+| Abertura inicial do módulo no Chromium, mediana de 3 execuções | 1,35 s → 1,33 s | 3,40 s → 2,09 s |
+| Retorno ao módulo na mesma sessão, mediana de 3 execuções | 0,93 s → 0,28 s | 3,15 s → 0,49 s |
+
+As duas reimportações anteriores de 50 mil contratos foram interrompidas pelo limite de 120 s e ficaram sem tempo de conclusão. Nos dois volumes, a versão atual inseriu todos os contratos na primeira importação, atualizou zero no arquivo idêntico e cinco no editado. A versão anterior atualizou os 10 mil contratos em cada reimportação concluída. O relatório e o mapa ativos de 50 mil contratos ocupavam juntos 10,73 MB em valores armazenados pelo PostgreSQL e passaram a ocupar 8,13 MB. Com 1.200 conciliações, a página de histórico medida ficou entre 1 e 5 ms nas duas versões.
+
+O Chromium usou respostas sintéticas servidas localmente. Na abertura sem cache, foram transferidos 24,53 → 13,25 MB com 10 mil contratos e 121,23 → 64,87 MB com 50 mil. No retorno sem mudança de revisão, o módulo caiu de oito para duas requisições, com 140 bytes de respostas em ambos os volumes. Esses números excluem compressão HTTP e recursos estáticos.
+
+#### Aplicação posterior no Lovable Cloud
+
+A migration `0002_grl019_hardening` e a atualização de `team-login` estão preparadas para aplicação coordenada no ambiente do Lovable. A validação local usa dados sintéticos; a aplicação e homologação no banco real estão pendentes.
+
+1. Em uma janela combinada, aplicar a migration incremental e usar o frontend e a função Edge desta revisão. As RPCs antigas perdem acesso e as sessões anteriores ficam revogadas assim que a migration entra em vigor.
+2. Preparar uma geração inédita em formato UUID para `TEAM_PASSWORD_VERSION`. No procedimento de ativação ou troca de senha, executar `grl019_rotate_team_sessions(uuid)` com essa geração por um operador autorizado. Atualizar `TEAM_PASSWORD_VERSION` e `TEAM_PASSWORD` nos segredos da função Edge. A versão tem uso único por troca. Ativar primeiro a nova geração no banco revoga as sessões anteriores antes de qualquer novo login; durante a atualização dos segredos, a função recusa a geração antiga. Preservar a credencial interna existente da conta compartilhada.
+3. Homologar o login, a rejeição da sessão antiga e a recuperação do histórico. Reimportar o GRL019 vigente para validar o cadastro antes da primeira confirmação com a versão nova. Validar importação, confirmação, estorno, concorrência e preferências no Preview autorizado antes de avançar para a Fase 4.
