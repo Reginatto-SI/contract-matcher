@@ -134,7 +134,7 @@ function addToSummary(scopes: Map<string, Scope>, contract: ContractSnapshot, ce
   add(farmer, contract.key, cents);
 }
 
-function allocationRow(payment: Reconciliation, item: Allocation, confirmedAt: number, farmer: string): Cell[] {
+function allocationRow(item: Allocation, farmer: string): Cell[] {
   const contract = item.contract;
   if (!contract.key || !contract.contract || (contract.currency !== "BRL" && contract.currency !== "USD")) {
     throw new Error("O histórico contém um contrato inválido.");
@@ -144,7 +144,7 @@ function allocationRow(payment: Reconciliation, item: Allocation, confirmedAt: n
   const cents = integer(item.brlCents);
   if (!isUsd && (item.ptaxMicros !== null || units !== cents)) throw new Error("O histórico contém uma parcela em BRL inválida.");
   return [
-    payment.id, { t: "n", v: confirmedAt, z: dateFormat }, contract.company, contract.trading, farmer,
+    contract.company, contract.trading, farmer,
     contract.contract, contract.linkedContract, contract.currency,
     fixed(integer(contract.negotiatedCents), 100, isUsd ? usd : brl),
     isUsd ? fixed(integer(item.ptaxMicros), PTAX_SCALE, rateFormat) : null,
@@ -184,7 +184,7 @@ export function buildGrl019Excel(history: readonly Reconciliation[], selection: 
     if (!ids.has(payment.id)) continue;
     if (payment.reversedAt) throw new Error("A seleção inclui uma conciliação estornada. Revise a seleção.");
     ids.delete(payment.id);
-    const confirmedAt = localClock(new Date(payment.confirmedAt)).serial;
+    if (!Number.isFinite(Date.parse(payment.confirmedAt))) throw new Error("O histórico contém uma data de confirmação inválida.");
     const contracts = new Set<string>();
     let received = 0n;
     for (const item of payment.allocations) {
@@ -193,7 +193,7 @@ export function buildGrl019Excel(history: readonly Reconciliation[], selection: 
       const identity = farmerIdentity(item.contract);
       const reportName = lookUpName(item.contract, identity);
       detailHasReportNames ||= !!reportName;
-      detail.push(allocationRow(payment, item, confirmedAt, identity.name || (reportName ? `${reportName} *` : identity.fallback)));
+      detail.push(allocationRow(item, identity.name || (reportName ? `${reportName} *` : identity.fallback)));
       const cents = integer(item.brlCents);
       received += cents;
       add(total, item.contract.key, cents);
@@ -222,11 +222,11 @@ export function buildGrl019Excel(history: readonly Reconciliation[], selection: 
     ["Cooperativa", "Trading / Cliente", "Agricultor", "Qtd. de contratos", "Total bruto conciliado (R$)"],
     summary, [...subtotals, ["Total geral", null, null, total.contracts.size, grandTotal]], [31, 31, 31, 21, 31], summaryHasReportNames);
   const contracts = sheet("GRL019 — Detalhamento dos contratos", generated.serial,
-    ["ID da conciliação", "Confirmação (Cuiabá)", "Cooperativa", "Trading / Cliente", "Agricultor", "Contrato MX",
+    ["Cooperativa", "Trading / Cliente", "Agricultor", "Contrato MX",
       "Contrato vinculado", "Moeda", "Valor original negociado (AJ)", "PTAX utilizada", "Conciliado na moeda contratual",
       "Bruto conciliado (R$)", "Situação da conciliação"],
-    detail, [["Total geral", null, null, null, null, null, null, null, null, null, null, grandTotal]],
-    [42, 24, 31, 31, 28, 19, 21, 12, 33, 19, 36, 26, 26], detailHasReportNames);
+    detail, [["Total geral", null, null, null, null, null, null, null, null, grandTotal]],
+    [31, 31, 28, 19, 21, 12, 33, 19, 36, 26, 26], detailHasReportNames);
 
   const book = XLSX.utils.book_new();
   book.Props = { Title: "GRL019 — Conciliações", CreatedDate: date };
