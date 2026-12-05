@@ -361,9 +361,15 @@ export default function Grl019() {
               onChange={(event) => {
                 const input = event.currentTarget;
                 const original = input.value;
-                const formatted = formatAmountDraft(original);
+                const position = input.selectionStart ?? original.length;
+                // Teclados numéricos podem emitir ponto como separador decimal.
+                const typedDot = position > 0 && original[position - 1] === "." &&
+                  ((event.nativeEvent as InputEvent).data === "." ||
+                    original === reference.slice(0, position - 1) + "." + reference.slice(position - 1));
+                const draft = typedDot ? original.slice(0, position - 1) + "," + original.slice(position) : original;
+                const formatted = formatAmountDraft(draft, reference);
                 if (formatted !== original) {
-                  const caret = amountDraftCaret(original, formatted, input.selectionStart ?? original.length);
+                  const caret = amountDraftCaret(draft, formatted, position);
                   input.value = formatted;
                   input.setSelectionRange(caret, caret);
                 }

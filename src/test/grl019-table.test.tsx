@@ -463,5 +463,16 @@ it("aplica a máscara do valor recebido durante a digitação sem mudar reais pa
   step("1000", "1.000");
   fireEvent.blur(input);
   expect(input).toHaveValue("1.000,00");
+  step("", "");
+  step("12", "12");
+  step("12.", "12,");
+  step("12,3", "12,3");
+  fireEvent.blur(input);
+  expect(input).toHaveValue("12,30");
+  step("", "");
+  step("1.23,45", "1.23,45");
+  expect(input).toHaveAttribute("aria-invalid", "true");
+  step("1.23,4", "1.23,4");
+  expect(input).toHaveAttribute("aria-invalid", "true");
   expect(cloud.history).toHaveLength(0);
 }, 15_000);

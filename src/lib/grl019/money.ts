@@ -43,7 +43,13 @@ export function ptaxInput(micros: number) {
 }
 
 /** Agrupa os reais durante a digitação, sem deslocar dígitos para os centavos. */
-export function formatAmountDraft(text: string) {
+export function formatAmountDraft(text: string, previous: string) {
+  const validDraft = /^\d+(?:,\d{0,2})?$|^\d{1,3}(?:\.\d{3})+(?:,\d{0,2})?$/;
+  // Somente reorganiza pontos de milhar já exibidos pela máscara, nunca corrige
+  // silenciosamente um valor malformado ou um separador decimal novo.
+  const dots = (value: string) => (value.match(/\./g) ?? []).length;
+  if (text.includes(".") && !validDraft.test(text) &&
+    (!validDraft.test(previous) || dots(text) > dots(previous))) return text;
   const raw = text.replace(/\./g, "");
   if (!/^\d+(?:,\d{0,2})?$/.test(raw)) return text;
   const [integer, fraction] = raw.split(",");
