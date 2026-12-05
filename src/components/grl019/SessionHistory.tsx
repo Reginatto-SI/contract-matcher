@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { History, Undo2 } from "lucide-react";
+import { Download, History, Undo2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import {
@@ -14,40 +15,73 @@ import type { Reconciliation } from "@/lib/grl019/session";
 interface Props {
   history: Reconciliation[];
   onUndo: (id: string) => Promise<void>;
+  onExport: (ids: string[]) => Promise<void>;
+  exporting?: boolean;
   disabled?: boolean;
 }
 
-export function SessionHistory({ history, onUndo, disabled }: Props) {
+export function SessionHistory({ history, onUndo, onExport, exporting, disabled }: Props) {
   const [undo, setUndo] = useState<Reconciliation | null>(null);
   const [pending, setPending] = useState<string | null>(null);
-  const active = history.filter((payment) => !payment.reversedAt).length;
+  const [selection, setSelection] = useState<Set<string>>(() => new Set());
+  const active = history.filter((payment) => !payment.reversedAt);
+  const selected = active.filter(({ id }) => selection.has(id));
+  const selectedCents = selected.reduce((sum, payment) => sum + BigInt(payment.receivedCents), 0n);
+  const selectedTotal = selectedCents <= BigInt(Number.MAX_SAFE_INTEGER) ? formatCents(Number(selectedCents)) : "Acima do limite de exportação";
+  const actionsDisabled = disabled || pending !== null || exporting;
   return (
     <Dialog>
       <DialogTrigger asChild>
-        <Button variant="outline" size="sm"><History aria-hidden="true" />Histórico{active ? ` (${active})` : ""}</Button>
+        <Button variant="outline" size="sm"><History aria-hidden="true" />Histórico{active.length ? ` (${active.length})` : ""}</Button>
       </DialogTrigger>
       <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] max-w-2xl overflow-y-auto rounded-xl">
         <DialogHeader>
           <DialogTitle>Histórico de conciliações</DialogTitle>
           <DialogDescription>Conciliações salvas para a equipe. O estorno preserva o registro original e restitui o saldo dos contratos.</DialogDescription>
         </DialogHeader>
+        {active.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
+            <p className="text-sm" aria-live="polite">
+              {selected.length} {selected.length === 1 ? "conciliação selecionada" : "conciliações selecionadas"} · {selectedTotal}
+            </p>
+            <Button size="sm" disabled={actionsDisabled || selected.length === 0}
+              onClick={() => void onExport(selected.map(({ id }) => id))}>
+              <Download aria-hidden="true" />{exporting ? "Preparando Excel…" : "Exportar seleção"}
+            </Button>
+          </div>
+        )}
         {!history.length && <p className="py-4 text-center text-sm text-muted-foreground">Nenhuma conciliação confirmada.</p>}
         <ul className="space-y-3">
           {[...history].reverse().map((payment) => (
             <li key={payment.id} className={cn("rounded-lg border p-3", payment.reversedAt && "bg-muted/50 text-muted-foreground")}>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="font-semibold">{formatCents(payment.receivedCents)}</p>
-                  <time className="text-xs text-muted-foreground" dateTime={payment.confirmedAt}>
-                    {new Date(payment.confirmedAt).toLocaleString("pt-BR")}
-                  </time>
+                <div className="flex items-center gap-2">
+                  {!payment.reversedAt && <Checkbox checked={selection.has(payment.id)} disabled={actionsDisabled}
+                    aria-label={`Selecionar conciliação de ${formatCents(payment.receivedCents)} em ${new Date(payment.confirmedAt).toLocaleString("pt-BR")}`}
+                    onCheckedChange={(checked) => setSelection((current) => {
+                      const next = new Set(current);
+                      if (checked === true) next.add(payment.id);
+                      else next.delete(payment.id);
+                      return next;
+                    })} />}
+                  <div>
+                    <p className="font-semibold">{formatCents(payment.receivedCents)}</p>
+                    <time className="text-xs text-muted-foreground" dateTime={payment.confirmedAt}>
+                      {new Date(payment.confirmedAt).toLocaleString("pt-BR")}
+                    </time>
+                  </div>
                 </div>
                 {payment.reversedAt ? (
                   <Badge variant="outline">Estornada em {new Date(payment.reversedAt).toLocaleString("pt-BR")}</Badge>
                 ) : (
-                  <Button variant="outline" size="sm" disabled={disabled || pending !== null} onClick={() => setUndo(payment)}>
-                    <Undo2 aria-hidden="true" />{pending === payment.id ? "Estornando…" : "Estornar"}
-                  </Button>
+                  <div className="flex flex-wrap gap-2">
+                    <Button variant="outline" size="sm" disabled={actionsDisabled} onClick={() => void onExport([payment.id])}>
+                      <Download aria-hidden="true" />Exportar Excel
+                    </Button>
+                    <Button variant="outline" size="sm" disabled={actionsDisabled} onClick={() => setUndo(payment)}>
+                      <Undo2 aria-hidden="true" />{pending === payment.id ? "Estornando…" : "Estornar"}
+                    </Button>
+                  </div>
                 )}
               </div>
               <ul className="mt-2 divide-y border-t">
@@ -74,8 +108,8 @@ export function SessionHistory({ history, onUndo, disabled }: Props) {
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel>Cancelar</AlertDialogCancel>
-              <AlertDialogAction onClick={() => {
-                if (!undo || pending) return;
+              <AlertDialogAction disabled={actionsDisabled} onClick={() => {
+                if (!undo || actionsDisabled) return;
                 setPending(undo.id);
                 void onUndo(undo.id).finally(() => setPending(null));
               }}>Estornar conciliação</AlertDialogAction>

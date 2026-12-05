@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  cloudErrorMessage, cloudNeedsReload, confirmOnServer, loadCloudData, reverseOnServer, saveImport, saveSharedPreferences, type StoredImport,
+  cloudErrorMessage, cloudNeedsReload, confirmOnServer, loadCloudData, reverseOnServer, saveImport, saveSharedPreferences,
+  verifyExportRevision, type StoredImport,
 } from "@/lib/grl019/history-store";
-import { AlertTriangle, CheckCircle2, FileSpreadsheet, ListChecks, Search, Unlink, type LucideIcon } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, ListChecks, Search, Unlink, type LucideIcon } from "lucide-react";
 import { AnalysisExitGuard } from "@/components/AnalysisExitGuard";
 import { BackToModules, ModuleStorage } from "@/components/ModuleNavigation";
 import { AdvancedFilterDialog } from "@/components/grl019/AdvancedFilterDialog";
@@ -60,6 +61,8 @@ export default function Grl019() {
   const [advanced, setAdvanced] = useState(emptyFilters);
   const [page, setPage] = useState(0);
   const [history, setHistory] = useState<Reconciliation[]>([]);
+  const [lastConfirmedId, setLastConfirmedId] = useState<string | null>(null);
+  const lastConfirmed = lastConfirmedId ? history.find(({ id, reversedAt }) => id === lastConfirmedId && !reversedAt) : undefined;
   const [selected, setSelected] = useState(new Map<Grl019Contrato, string | null>());
   const [ptaxOverrides, setPtaxOverrides] = useState(new Map<Grl019Contrato, string>());
   const [showSelected, setShowSelected] = useState(false);
@@ -67,6 +70,8 @@ export default function Grl019() {
   const confirming = useRef(false);
   const pendingPayment = useRef<{ signature: string; id: string } | null>(null);
   const [saving, setSaving] = useState(false);
+  const exportingRef = useRef(false);
+  const [exporting, setExporting] = useState(false);
   const [cloud, setCloud] = useState<"loading" | "ready" | "error">("loading");
   const [revision, setRevision] = useState<string | null>(null);
   const cloudRequest = useRef<AbortController>();
@@ -198,6 +203,7 @@ export default function Grl019() {
   }, [candidates]);
 
   async function handleImport(next: Grl019Report) {
+    if (exportingRef.current) throw new Error("Aguarde a exportação e tente novamente.");
     if (cloud !== "ready" || revision === null) throw new Error("O histórico ainda não foi carregado. Aguarde ou tente novamente.");
     try {
       const savedImport = await saveImport(next, storedImport?.id ?? null, revision);
@@ -233,7 +239,7 @@ export default function Grl019() {
   }
 
   async function confirmReconciliation() {
-    if (!distribution.canConfirm || confirming.current || cloud !== "ready" || referenciaCents === null ||
+    if (!distribution.canConfirm || confirming.current || exportingRef.current || cloud !== "ready" || referenciaCents === null ||
       revision === null || !storedImport?.keys) return;
     confirming.current = true;
     setSaving(true);
@@ -256,6 +262,7 @@ export default function Grl019() {
     const { revision: nextRevision, ...savedPayment } = confirmed;
     const payment: Reconciliation = { id: draft.id, receivedCents: draft.receivedCents, ...savedPayment };
     setHistory((current) => [...current.filter(({ id }) => id !== payment.id), payment]);
+    setLastConfirmedId(payment.id);
     setRevision(nextRevision);
     clearSelection();
     setReference("");
@@ -263,6 +270,27 @@ export default function Grl019() {
     setPtaxOverrides(new Map());
     referenceInput.current?.focus();
     toast({ title: "Conciliação confirmada", description: `${formatCents(payment.receivedCents)} registrados no histórico.` });
+  }
+
+  async function exportReconciliations(ids: string[]) {
+    if (cloud !== "ready" || revision === null || confirming.current || exportingRef.current) return;
+    const request = cloudRequest.current;
+    exportingRef.current = true;
+    setExporting(true);
+    try {
+      const { downloadGrl019Excel } = await import("@/lib/grl019/export-xlsx");
+      await verifyExportRevision(revision);
+      if (!request?.signal.aborted) downloadGrl019Excel(history, ids);
+    } catch (error) {
+      if (request?.signal.aborted) return;
+      if (cloudNeedsReload(error)) setCloud("error");
+      const message = error instanceof Error && !error.message.startsWith("grl019_")
+        ? error.message : cloudErrorMessage(error);
+      toast({ title: "Excel não gerado", description: message, variant: "destructive" });
+    } finally {
+      exportingRef.current = false;
+      setExporting(false);
+    }
   }
 
   function savePreferences(next: ColumnPreference[]) {
@@ -314,9 +342,10 @@ export default function Grl019() {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <SessionHistory history={history} disabled={cloud !== "ready"} onUndo={async (id) => {
+            <SessionHistory history={history} disabled={cloud !== "ready" || saving} exporting={exporting}
+              onExport={exportReconciliations} onUndo={async (id) => {
               try {
-                if (cloud !== "ready" || revision === null) return;
+                if (cloud !== "ready" || revision === null || exportingRef.current) return;
                 const { reversedAt, revision: nextRevision } = await reverseOnServer(id, revision);
                 setRevision(nextRevision);
                 setHistory((current) => current.map((payment) => payment.id === id ? { ...payment, reversedAt } : payment));
@@ -326,16 +355,25 @@ export default function Grl019() {
                 toast({ title: "Estorno não realizado", description: cloudErrorMessage(error), variant: "destructive" });
               }
             }} />
-            <ImportDialog open={importOpen} onOpenChange={setImportOpen} onImported={handleImport} disabled={cloud !== "ready"} />
+            <ImportDialog open={importOpen} onOpenChange={setImportOpen} onImported={handleImport} disabled={cloud !== "ready" || exporting} />
           </div>
         </Card>
 
+        {lastConfirmed && (
+          <Card className="flex flex-wrap items-center justify-between gap-2 p-3 shadow-sm">
+            <span className="text-sm">Última conciliação confirmada · {formatCents(lastConfirmed.receivedCents)}</span>
+            <Button size="sm" variant="outline" disabled={cloud !== "ready" || saving || exporting}
+              onClick={() => void exportReconciliations([lastConfirmed.id])}>
+              <Download aria-hidden="true" />{exporting ? "Preparando Excel…" : "Exportar Excel"}
+            </Button>
+          </Card>
+        )}
         {cloud === "ready" && storedImport && !storedImport.keys && (
           <p className="rounded-md border bg-card p-3 text-sm">Reimporte o GRL019 para habilitar conciliações no cadastro verificado.</p>
         )}
         {cloud === "error" && (
           <Card role="alert" className="flex flex-wrap items-center justify-between gap-3 border-destructive/40 bg-destructive-soft p-4 text-sm">
-            <span>Não foi possível carregar os dados salvos. Confirmações, estornos e importações ficam bloqueados até a conexão voltar.</span>
+            <span>Atualize os dados salvos para liberar confirmações, estornos, importações e exportações.</span>
             <Button size="sm" variant="outline" onClick={() => void loadFromCloud()}>Tentar novamente</Button>
           </Card>
         )}
@@ -444,7 +482,7 @@ export default function Grl019() {
       </main>
       {selected.size > 0 && <ReconciliationBar count={selected.size} received={referenciaCents}
         payer={context?.payer ?? null} assigned={distribution.assignedCents} difference={distribution.differenceCents} issue={distribution.issue}
-        canConfirm={distribution.canConfirm && cloud === "ready"} busy={saving} onlySelected={onlySelected}
+        canConfirm={distribution.canConfirm && cloud === "ready" && !exporting} busy={saving} onlySelected={onlySelected}
         onToggleSelected={() => { setShowSelected(!onlySelected); setPage(0); }}
         onClear={clearSelection} onConfirm={confirmReconciliation} />}
     </div>

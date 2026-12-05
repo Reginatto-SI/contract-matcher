@@ -15,6 +15,7 @@ const serverMessages: Record<string, string> = {
   grl019_company_mismatch: "Os contratos precisam pertencer à mesma cooperativa.",
   grl019_history_changed: "O histórico mudou. Carregue os dados salvos e confira os saldos novamente.",
   grl019_history_incomplete: "O histórico está incompleto. As gravações permanecem bloqueadas.",
+  grl019_export_unverified: "Não foi possível verificar a sessão e a revisão do histórico. Tente novamente.",
   grl019_stale_import: "A importação vigente mudou. Carregue os dados salvos antes de continuar.",
   grl019_contract_unavailable: "O contrato está ausente ou bloqueado na importação vigente.",
   grl019_invalid_import: "O relatório contém dados ou cabeçalhos incompatíveis com o GRL019.",
@@ -117,6 +118,19 @@ export async function loadCloudData() {
   }
   cached = { rows, latest, revision, importId, sessionId };
   return { rows, latest, revision, shared: after.shared };
+}
+
+export async function verifyExportRevision(revision: string) {
+  const previous = cached;
+  if (!previous || previous.revision !== revision) throw new Error("grl019_history_incomplete");
+  const current = await readCloudState().catch((error: unknown) => {
+    if (cloudNeedsReload(error)) throw error;
+    throw new Error("grl019_export_unverified");
+  });
+  if (current.sessionId !== previous.sessionId) throw new Error("grl019_forbidden");
+  if (cached !== previous || current.revision !== revision || current.importId !== previous.importId) {
+    throw new Error("grl019_history_changed");
+  }
 }
 
 type Confirmed = Pick<Reconciliation, "confirmedAt" | "allocations" | "reversedAt"> & { revision: string };

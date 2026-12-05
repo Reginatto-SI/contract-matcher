@@ -22,13 +22,13 @@ A aplicação funciona como uma “planilha avançada”: simples, local, determ
 | --- | --- | --- |
 | `/` | JM — Central de Conferência | Acesso aos dois módulos |
 | `/grl053` | Conferência de Contratos | Importação, cruzamento, conferência e exportação |
-| `/grl019` | Conciliação Bancária | Importação do GRL019, pesquisa por saldo, seleção múltipla, PTAX individual, conciliação parcial/integral e histórico temporário |
+| `/grl019` | Conciliação Bancária | Importação, pesquisa por saldo, conciliação parcial/integral, histórico com estornos e exportação Excel |
 
 As três rotas têm acesso direto. Em produção, configure o servidor para entregar `index.html` nas rotas da aplicação.
 
 Ambos os módulos processam arquivos em memória no navegador. Ao sair com uma análise em andamento, a interface pede confirmação. Cancelar mantém a análise. Confirmar descarta os dados do módulo. A recarga ou o fechamento da aba usa a confirmação nativa do navegador.
 
-O GRL019 guarda no Lovable Cloud o último relatório importado, as conciliações, os estornos e as preferências de colunas (Fase 3). A exportação financeira (Fase 4) pertence a fase posterior do [PRD-06](docs/PRD/PRD-06%20%E2%80%94%20Concilia%C3%A7%C3%A3o%20Banc%C3%A1ria%20GRL019%20%28V1%29.md).
+O GRL019 guarda no Lovable Cloud o último relatório importado, as conciliações, os estornos e as preferências de colunas (Fase 3). A exportação Excel da Fase 4 usa o histórico confirmado e gera o arquivo no navegador. Use **Exportar Excel** após confirmar ou selecione as conciliações desejadas no **Histórico** para consolidá-las. O layout contém resumo por agricultor e detalhamento de contratos, com valores brutos conciliados e PTAX histórica. A proposta aguarda homologação do financeiro. [Excel demonstrativo com dados fictícios](docs/exemplos/GRL019-demonstrativo.xlsx) · [PRD-06](docs/PRD/PRD-06%20%E2%80%94%20Concilia%C3%A7%C3%A3o%20Banc%C3%A1ria%20GRL019%20%28V1%29.md)
 
 A Central e o GRL053 têm acesso direto. O GRL019 pede apenas a senha única da equipe, validada no servidor. O procedimento de rotação da Fase 3 revoga a geração anterior antes de um novo login. A migration incremental e a atualização de `team-login` ainda precisam ser aplicadas e homologadas no Lovable Cloud conforme o PRD-06.
 

@@ -2,7 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 const { from, rpc } = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn() }));
 vi.mock("@/integrations/supabase/client", () => ({ supabase: { from, rpc } }));
-import { clearCloudCache, loadCloudData, loadHistory, saveImport, sessionIsValid } from "@/lib/grl019/history-store";
+import { clearCloudCache, loadCloudData, loadHistory, saveImport, sessionIsValid, verifyExportRevision } from "@/lib/grl019/history-store";
 import { parseGrl019 } from "@/lib/grl019/parse";
 import type { Grl019Report } from "@/lib/grl019/report";
 
@@ -111,4 +111,25 @@ it("restaura colunas originais compactadas, confere a sessão e reutiliza soment
 it("falha de transporte na verificação mantém a sessão fechada", async () => {
   rpc.mockRejectedValue(new Error("offline"));
   await expect(sessionIsValid()).resolves.toBe(false);
+});
+
+it("confere a exportação com a revisão e a sessão da leitura completa, sem baixar histórico ou relatório", async () => {
+  await expect(verifyExportRevision("10")).rejects.toThrow("grl019_history_incomplete");
+  expect(rpc).not.toHaveBeenCalled();
+  mockHistory();
+  rpc.mockResolvedValue(state("10"));
+  await loadCloudData();
+  from.mockClear();
+  rpc.mockClear();
+  await expect(verifyExportRevision("10")).resolves.toBeUndefined();
+  expect(rpc).toHaveBeenCalledExactlyOnceWith("grl019_data_revision");
+  expect(from).not.toHaveBeenCalled();
+
+  rpc.mockResolvedValue(state("11"));
+  await expect(verifyExportRevision("10")).rejects.toThrow("grl019_history_changed");
+  rpc.mockResolvedValue(state("10", null, "outra-sessao"));
+  await expect(verifyExportRevision("10")).rejects.toThrow("grl019_forbidden");
+  rpc.mockRejectedValue(new Error("offline"));
+  await expect(verifyExportRevision("10")).rejects.toThrow("grl019_export_unverified");
+  expect(from).not.toHaveBeenCalled();
 });

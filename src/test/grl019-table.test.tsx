@@ -10,6 +10,10 @@ import { preferenceKey } from "@/lib/grl019/table-view";
 
 // Servidor simulado em memória: o teste de frontend nunca chama o backend real.
 const cloud = vi.hoisted(() => ({ history: [] as { id: string; reversedAt?: string | null }[], clock: 0, failNext: false }));
+const { verifyExport, downloadExcel } = vi.hoisted(() => ({
+  verifyExport: vi.fn<(revision: string) => Promise<void>>(), downloadExcel: vi.fn(),
+}));
+vi.mock("@/lib/grl019/export-xlsx", () => ({ downloadGrl019Excel: downloadExcel }));
 vi.mock("@/lib/grl019/history-store", () => ({
   cloudErrorMessage: () => "Falha simulada.",
   cloudNeedsReload: () => false,
@@ -21,6 +25,7 @@ vi.mock("@/lib/grl019/history-store", () => ({
       keys: report.contratos.map((contract) => accounts.get(contract)?.snapshot?.key ?? null) };
   },
   sessionIsValid: async () => true,
+  verifyExportRevision: verifyExport,
   confirmOnServer: async (payment: Omit<Reconciliation, "confirmedAt">) => {
     if (cloud.failNext) { cloud.failNext = false; throw new Error("offline"); }
     const at = new Date(Date.UTC(2026, 0, 1, 0, 0, ++cloud.clock)).toISOString();
@@ -69,7 +74,7 @@ async function renderModule() {
   return view;
 }
 
-afterEach(() => { localStorage.clear(); cloud.history = []; cloud.failNext = false; });
+afterEach(() => { localStorage.clear(); cloud.history = []; cloud.failNext = false; verifyExport.mockReset(); downloadExcel.mockClear(); });
 
 it("preserva 58 cabeçalhos e os valores originais em XLS e XLSX", async () => {
   const original = [...headers.slice(0, -1), "CAMPO COMPLEMENTAR"];
@@ -230,6 +235,16 @@ it("registra distribuição mista, preserva PTAX histórica e desfaz com confirm
   expect(row("21985").getByText("Parcial no módulo")).toBeVisible();
   expect(row("00027").getByText("Parcial no módulo")).toBeVisible();
   expect(screen.getByRole("button", { name: "Histórico (1)" })).toBeVisible();
+
+  verifyExport.mockRejectedValueOnce(new Error("grl019_export_unverified"));
+  fireEvent.click(screen.getByRole("button", { name: "Exportar Excel" }));
+  await waitFor(() => expect(verifyExport).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Exportar Excel" })).toBeEnabled());
+  expect(downloadExcel).not.toHaveBeenCalled();
+  verifyExport.mockResolvedValueOnce(undefined);
+  fireEvent.click(screen.getByRole("button", { name: "Exportar Excel" }));
+  await waitFor(() => expect(downloadExcel).toHaveBeenCalledWith(expect.any(Array), [cloud.history[0].id]));
+  expect(verifyExport).toHaveBeenLastCalledWith(String(cloud.clock + 1));
 
   const renamed = [brl, usd].map((source) => source.map((value, index) => index === 5 ? "Cooperativa Renomeada" : value));
   submitImport(openImport(), spreadsheet("reimportado.xlsx", codedHeaders, renamed));
