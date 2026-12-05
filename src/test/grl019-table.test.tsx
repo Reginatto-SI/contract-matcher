@@ -431,3 +431,48 @@ it("filtra vários cadastros de trading sem alterar o contexto financeiro da sel
   expect(candidates()).toHaveTextContent("4");
   expect(cloud.history).toHaveLength(0);
 }, 15_000);
+
+it("aplica a máscara do valor recebido durante a digitação sem mudar reais para centavos", async () => {
+  await renderModule();
+  submitImport(openImport(), spreadsheet("mascara.xlsx", headers, [contract("401", 1980000.5)]));
+  await screen.findByRole("heading", { name: "mascara.xlsx" });
+  const input = screen.getByLabelText("Valor recebido (R$)") as HTMLInputElement;
+  const step = (raw: string, formatted: string) => {
+    fireEvent.change(input, { target: { value: raw } });
+    expect(input).toHaveValue(formatted);
+  };
+  step("1980", "1.980");
+  step("1.9800", "19.800");
+  step("19.8000", "198.000");
+  step("198.0000", "1.980.000");
+  step("1.980.000,", "1.980.000,");
+  step("1.980.000,5", "1.980.000,5");
+  expect(screen.getByText("Valor exato", { selector: "dt" }).nextElementSibling).toHaveTextContent("1");
+  fireEvent.blur(input);
+  expect(input).toHaveValue("1.980.000,50");
+  step("1.980.000,501", "1.980.000,501");
+  expect(input).toHaveAttribute("aria-invalid", "true");
+  input.select();
+  fireEvent.paste(input, { clipboardData: { getData: () => "R$ 1.980.000,50" } });
+  expect(input).toHaveValue("1.980.000,50");
+  expect(input).toHaveAttribute("aria-invalid", "false");
+  input.select();
+  fireEvent.paste(input, { clipboardData: { getData: () => "1.23,45" } });
+  expect(input).toHaveAttribute("aria-invalid", "true");
+  step("", "");
+  step("1000", "1.000");
+  fireEvent.blur(input);
+  expect(input).toHaveValue("1.000,00");
+  step("", "");
+  step("12", "12");
+  step("12.", "12,");
+  step("12,3", "12,3");
+  fireEvent.blur(input);
+  expect(input).toHaveValue("12,30");
+  step("", "");
+  step("1.23,45", "1.23,45");
+  expect(input).toHaveAttribute("aria-invalid", "true");
+  step("1.23,4", "1.23,4");
+  expect(input).toHaveAttribute("aria-invalid", "true");
+  expect(cloud.history).toHaveLength(0);
+}, 15_000);
