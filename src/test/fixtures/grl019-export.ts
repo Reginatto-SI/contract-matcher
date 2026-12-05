@@ -1,4 +1,5 @@
 import { brlFromUnits, unitsFromBrl } from "../../lib/grl019/money";
+import { parseGrl019 } from "../../lib/grl019/parse";
 import type { Allocation, ContractSnapshot, Reconciliation } from "../../lib/grl019/session";
 
 function snapshot(number: string, overrides: Partial<ContractSnapshot> = {}): ContractSnapshot {
@@ -44,3 +45,33 @@ export const demoHistory = [
   ], "2026-12-05T12:24:00Z"),
 ];
 export const demoSelection = demoHistory.filter(({ reversedAt }) => !reversedAt).map(({ id }) => id);
+
+type ReportEntry = { contract: ContractSnapshot; name: string; fields?: Record<string, string | number> };
+
+export function currentReport(entries: ReportEntry[]) {
+  const labels = ["CONTRATO", "EMPRESA", "COD.EMPRESA", "COD.CLIFOR", "CPF/CNPJ", "NOME/RAZÃO SOCIAL", "TP FATURAMENTO",
+    "MOEDA", "VALOR NEGOCIAÇÃO", "CONTRATO VINCULADO", "CLIFOR CONTR. VINCULADO"];
+  const rows = entries.map(({ contract, name, fields }) => {
+    const [code, document] = JSON.parse(contract.identity);
+    return {
+      CONTRATO: contract.contract, EMPRESA: contract.company, "COD.EMPRESA": contract.companyCode,
+      "COD.CLIFOR": code, "CPF/CNPJ": document, "NOME/RAZÃO SOCIAL": name, "TP FATURAMENTO": "RECEBIMENTO",
+      MOEDA: contract.currency, "VALOR NEGOCIAÇÃO": contract.negotiatedCents / 100,
+      "CONTRATO VINCULADO": contract.linkedContract, "CLIFOR CONTR. VINCULADO": contract.trading ?? "", ...fields,
+    };
+  });
+  return {
+    keys: entries.map(({ contract }) => contract.key),
+    report: {
+      ...parseGrl019(rows), arquivo: "GRL019-sintetico.xlsx",
+      columns: labels.map((label) => ({ label, key: label, id: label, date: false, date1904: false })),
+    },
+  };
+}
+
+export const demoCurrentImport = currentReport([
+  { contract: demoHistory[0].allocations[0].contract, name: "Marina Lima (fictícia)", fields: { CONTRATO: 123, "COD.EMPRESA": "011" } },
+  { contract: demoHistory[0].allocations[1].contract, name: "Marina Lima (fictícia)" },
+  { contract: demoHistory[1].allocations[1].contract, name: "Marina Lima (fictícia)" },
+  { contract: demoHistory[2].allocations[0].contract, name: "Outro nome fictício" },
+]);

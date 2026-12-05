@@ -243,7 +243,8 @@ it("registra distribuição mista, preserva PTAX histórica e desfaz com confirm
   expect(downloadExcel).not.toHaveBeenCalled();
   verifyExport.mockResolvedValueOnce(undefined);
   fireEvent.click(screen.getByRole("button", { name: "Exportar Excel" }));
-  await waitFor(() => expect(downloadExcel).toHaveBeenCalledWith(expect.any(Array), [cloud.history[0].id]));
+  await waitFor(() => expect(downloadExcel).toHaveBeenCalledWith(expect.any(Array), [cloud.history[0].id],
+    expect.objectContaining({ id: "test-import", report: expect.objectContaining({ contratos: expect.any(Array) }) })));
   expect(verifyExport).toHaveBeenLastCalledWith(String(cloud.clock + 1));
 
   const renamed = [brl, usd].map((source) => source.map((value, index) => index === 5 ? "Cooperativa Renomeada" : value));

@@ -280,7 +280,7 @@ export default function Grl019() {
     try {
       const { downloadGrl019Excel } = await import("@/lib/grl019/export-xlsx");
       await verifyExportRevision(revision);
-      if (!request?.signal.aborted) downloadGrl019Excel(history, ids);
+      if (!request?.signal.aborted) downloadGrl019Excel(history, ids, storedImport);
     } catch (error) {
       if (request?.signal.aborted) return;
       if (cloudNeedsReload(error)) setCloud("error");

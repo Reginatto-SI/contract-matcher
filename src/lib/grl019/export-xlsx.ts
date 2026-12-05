@@ -1,5 +1,7 @@
 import * as XLSX from "xlsx";
+import type { StoredImport } from "./history-store";
 import { PTAX_SCALE } from "./money";
+import type { Grl019Contrato } from "./parse";
 import type { Allocation, ContractSnapshot, Reconciliation } from "./session";
 import { writeStyledWorkbook } from "./workbook-style";
 
@@ -18,8 +20,10 @@ const clock = new Intl.DateTimeFormat("pt-BR", {
 
 type Cell = string | number | XLSX.CellObject | null;
 type Totals = { cents: bigint; contracts: Set<string> };
-type Farmer = Totals & { label: string };
+type FarmerIdentity = { key: string; code?: string; document?: string; name?: string; fallback: string };
+type Farmer = Totals & { fallback: string; historicalName?: string; reportName?: string | null };
 type Scope = Totals & { company: string; trading: string; farmers: Map<string, Farmer> };
+type ExportImport = Pick<StoredImport, "keys" | "report">;
 
 function localClock(date: Date) {
   if (!Number.isFinite(date.getTime())) throw new Error("O histórico contém uma data de confirmação inválida.");
@@ -46,17 +50,64 @@ function normalized(value: string) {
   return value.normalize("NFC").trim().replace(/\s+/g, " ").toUpperCase();
 }
 
-function farmerIdentity(contract: ContractSnapshot) {
+function farmerIdentity(contract: ContractSnapshot): FarmerIdentity {
   let identity: unknown;
   try { identity = JSON.parse(contract.identity); } catch { /* snapshot legado */ }
   if (Array.isArray(identity) && identity.length === 3 && identity.every((part) => typeof part === "string")) {
     const [code, document, name] = identity;
     if (code || document) {
-      return { key: JSON.stringify([code, document]), label: name || (code ? `Cód. CLIFOR ${code}` : "Nome indisponível") };
+      return { key: JSON.stringify([code, document]), code, document, name, fallback: code ? `Cód. CLIFOR ${code}` : "Nome indisponível" };
     }
-    if (name) return { key: contract.key, label: name };
+    if (name) return { key: contract.key, name, fallback: name };
   }
-  return { key: contract.key, label: "Identidade indisponível" };
+  return { key: contract.key, fallback: "Identidade indisponível" };
+}
+
+function reportNameLookup(current: ExportImport | null) {
+  const { keys, report } = current ?? {};
+  if (!keys || keys.length !== report?.contratos.length) return () => undefined;
+
+  const identityHeaders = ["CONTRATO", "COD.EMPRESA", "EMPRESA", "COD.CLIFOR", "CPF/CNPJ", "NOME/RAZÃO SOCIAL"];
+  const columns = new Map<string, string>();
+  for (const { label, key } of report.columns) {
+    const header = normalized(label);
+    if (!identityHeaders.includes(header)) continue;
+    if (columns.has(header)) return () => undefined;
+    columns.set(header, key);
+  }
+
+  // A posição da chave aprovada liga o snapshot a uma única linha do relatório vigente.
+  const byKey = new Map<string, Grl019Contrato | null>();
+  for (const [index, key] of keys.entries()) {
+    if (key) byKey.set(key, byKey.has(key) ? null : report.contratos[index]);
+  }
+
+  const numberKey = (value: string) => normalized(value).replace(/^0+(?=\d+$)/, "");
+  return (contract: ContractSnapshot, identity: FarmerIdentity) => {
+    if (identity.name || (!identity.code && !identity.document)) return undefined;
+    const row = byKey.get(contract.key)?.original;
+    if (!row) return undefined;
+
+    const field = (header: string) => {
+      const key = columns.get(header);
+      const value = key === undefined ? undefined : row[key];
+      return typeof value === "number" || typeof value === "string" ? value : "";
+    };
+    const mx = field("CONTRATO");
+    if (mx === "" || (typeof mx === "number" ? numberKey(String(mx)) !== numberKey(contract.contract)
+      : normalized(mx) !== normalized(contract.contract))) return undefined;
+
+    const companyCode = numberKey(String(field("COD.EMPRESA")));
+    const historicalCode = numberKey(contract.companyCode ?? "");
+    const historicalCompany = normalized(contract.company ?? "");
+    const sameCompany = historicalCode && companyCode ? historicalCode === companyCode
+      : !!historicalCompany && historicalCompany === normalized(String(field("EMPRESA")));
+    if (!sameCompany || normalized(String(field("COD.CLIFOR"))) !== (identity.code ?? "") ||
+      String(field("CPF/CNPJ")).replace(/\D/g, "") !== (identity.document ?? "")) return undefined;
+
+    const name = field("NOME/RAZÃO SOCIAL");
+    return typeof name === "string" ? name.trim() || undefined : undefined;
+  };
 }
 
 function add(totals: Totals, key: string, cents: bigint) {
@@ -64,7 +115,8 @@ function add(totals: Totals, key: string, cents: bigint) {
   totals.contracts.add(key);
 }
 
-function addToSummary(scopes: Map<string, Scope>, contract: ContractSnapshot, cents: bigint) {
+function addToSummary(scopes: Map<string, Scope>, contract: ContractSnapshot, cents: bigint,
+  identity: FarmerIdentity, reportName?: string) {
   const company = contract.company || (contract.companyCode ? `Cód. empresa ${contract.companyCode}` : "Indisponível");
   const trading = contract.trading || "Indisponível";
   const coopKey = contract.companyCode ? ["code", contract.companyCode]
@@ -72,14 +124,17 @@ function addToSummary(scopes: Map<string, Scope>, contract: ContractSnapshot, ce
   const key = JSON.stringify([coopKey, contract.trading ? normalized(contract.trading) : contract.key]);
   const scope = scopes.get(key) ?? { company, trading, farmers: new Map(), cents: 0n, contracts: new Set<string>() };
   scopes.set(key, scope);
-  const { key: farmerKey, label } = farmerIdentity(contract);
-  const farmer = scope.farmers.get(farmerKey) ?? { label, cents: 0n, contracts: new Set<string>() };
-  scope.farmers.set(farmerKey, farmer);
+  const farmer = scope.farmers.get(identity.key) ?? { fallback: identity.fallback, cents: 0n, contracts: new Set<string>() };
+  farmer.historicalName ||= identity.name;
+  if (reportName && farmer.reportName !== null) {
+    farmer.reportName = farmer.reportName && normalized(farmer.reportName) !== normalized(reportName) ? null : farmer.reportName ?? reportName;
+  }
+  scope.farmers.set(identity.key, farmer);
   add(scope, contract.key, cents);
   add(farmer, contract.key, cents);
 }
 
-function allocationRow(payment: Reconciliation, item: Allocation, confirmedAt: number): Cell[] {
+function allocationRow(payment: Reconciliation, item: Allocation, confirmedAt: number, farmer: string): Cell[] {
   const contract = item.contract;
   if (!contract.key || !contract.contract || (contract.currency !== "BRL" && contract.currency !== "USD")) {
     throw new Error("O histórico contém um contrato inválido.");
@@ -89,7 +144,7 @@ function allocationRow(payment: Reconciliation, item: Allocation, confirmedAt: n
   const cents = integer(item.brlCents);
   if (!isUsd && (item.ptaxMicros !== null || units !== cents)) throw new Error("O histórico contém uma parcela em BRL inválida.");
   return [
-    payment.id, { t: "n", v: confirmedAt, z: dateFormat }, contract.company, contract.trading, farmerIdentity(contract).label,
+    payment.id, { t: "n", v: confirmedAt, z: dateFormat }, contract.company, contract.trading, farmer,
     contract.contract, contract.linkedContract, contract.currency,
     fixed(integer(contract.negotiatedCents), 100, isUsd ? usd : brl),
     isUsd ? fixed(integer(item.ptaxMicros), PTAX_SCALE, rateFormat) : null,
@@ -97,10 +152,12 @@ function allocationRow(payment: Reconciliation, item: Allocation, confirmedAt: n
   ];
 }
 
-function sheet(title: string, generated: number, headings: string[], rows: Cell[][], footer: Cell[][], widths: number[]) {
+function sheet(title: string, generated: number, headings: string[], rows: Cell[][], footer: Cell[][], widths: number[],
+  hasReportNames: boolean) {
   const cells = [
     [title], ["Gerado em (Cuiabá)", { t: "n", v: generated, z: dateFormat }],
-    ["Valores brutos conciliados. Confirmação da análise para conferência do financeiro."], [],
+    ["Valores brutos conciliados. Confirmação da análise para conferência do financeiro."],
+    hasReportNames ? ["* Nome obtido do GRL019 vigente."] : [],
     headings, ...rows, [], ...footer,
   ];
   if (cells.length > 1_048_576) throw new Error("A seleção excede a quantidade de linhas do Excel. Exporte um conjunto menor.");
@@ -113,12 +170,15 @@ function sheet(title: string, generated: number, headings: string[], rows: Cell[
   return { ws, layout: { header, totals } };
 }
 
-export function buildGrl019Excel(history: readonly Reconciliation[], selection: readonly string[], date = new Date()) {
+export function buildGrl019Excel(history: readonly Reconciliation[], selection: readonly string[], date = new Date(),
+  currentImport: ExportImport | null = null) {
   const ids = new Set(selection);
   if (!ids.size) throw new Error("Selecione pelo menos uma conciliação confirmada.");
   const scopes = new Map<string, Scope>();
   const detail: Cell[][] = [];
   const total: Totals = { cents: 0n, contracts: new Set<string>() };
+  const lookUpName = reportNameLookup(currentImport);
+  let detailHasReportNames = false;
 
   for (const payment of history) {
     if (!ids.has(payment.id)) continue;
@@ -130,11 +190,14 @@ export function buildGrl019Excel(history: readonly Reconciliation[], selection: 
     for (const item of payment.allocations) {
       if (contracts.has(item.contract.key)) throw new Error("O histórico contém uma parcela duplicada.");
       contracts.add(item.contract.key);
-      detail.push(allocationRow(payment, item, confirmedAt));
+      const identity = farmerIdentity(item.contract);
+      const reportName = lookUpName(item.contract, identity);
+      detailHasReportNames ||= !!reportName;
+      detail.push(allocationRow(payment, item, confirmedAt, identity.name || (reportName ? `${reportName} *` : identity.fallback)));
       const cents = integer(item.brlCents);
       received += cents;
       add(total, item.contract.key, cents);
-      addToSummary(scopes, item.contract, cents);
+      addToSummary(scopes, item.contract, cents, identity, reportName);
     }
     if (received !== integer(payment.receivedCents)) throw new Error("Os valores das parcelas divergem do total confirmado.");
   }
@@ -142,9 +205,13 @@ export function buildGrl019Excel(history: readonly Reconciliation[], selection: 
 
   const summary: Cell[][] = [];
   const subtotals: Cell[][] = [];
+  let summaryHasReportNames = false;
   for (const scope of scopes.values()) {
     for (const farmer of scope.farmers.values()) {
-      summary.push([scope.company, scope.trading, farmer.label, farmer.contracts.size, fixed(farmer.cents, 100, brl)]);
+      const reportName = !farmer.historicalName && farmer.reportName;
+      summaryHasReportNames ||= !!reportName;
+      const label = farmer.historicalName || (reportName ? `${reportName} *` : farmer.fallback);
+      summary.push([scope.company, scope.trading, label, farmer.contracts.size, fixed(farmer.cents, 100, brl)]);
     }
     subtotals.push([scope.company, scope.trading, "Subtotal", scope.contracts.size, fixed(scope.cents, 100, brl)]);
   }
@@ -153,13 +220,13 @@ export function buildGrl019Excel(history: readonly Reconciliation[], selection: 
   const grandTotal = fixed(total.cents, 100, brl);
   const farmers = sheet("GRL019 — Resumo por agricultor", generated.serial,
     ["Cooperativa", "Trading / Cliente", "Agricultor", "Qtd. de contratos", "Total bruto conciliado (R$)"],
-    summary, [...subtotals, ["Total geral", null, null, total.contracts.size, grandTotal]], [31, 31, 31, 21, 31]);
+    summary, [...subtotals, ["Total geral", null, null, total.contracts.size, grandTotal]], [31, 31, 31, 21, 31], summaryHasReportNames);
   const contracts = sheet("GRL019 — Detalhamento dos contratos", generated.serial,
     ["ID da conciliação", "Confirmação (Cuiabá)", "Cooperativa", "Trading / Cliente", "Agricultor", "Contrato MX",
       "Contrato vinculado", "Moeda", "Valor original negociado (AJ)", "PTAX utilizada", "Conciliado na moeda contratual",
       "Bruto conciliado (R$)", "Situação da conciliação"],
     detail, [["Total geral", null, null, null, null, null, null, null, null, null, null, grandTotal]],
-    [42, 24, 31, 31, 28, 19, 21, 12, 33, 19, 36, 26, 26]);
+    [42, 24, 31, 31, 28, 19, 21, 12, 33, 19, 36, 26, 26], detailHasReportNames);
 
   const book = XLSX.utils.book_new();
   book.Props = { Title: "GRL019 — Conciliações", CreatedDate: date };
@@ -171,8 +238,8 @@ export function buildGrl019Excel(history: readonly Reconciliation[], selection: 
   };
 }
 
-export function downloadGrl019Excel(history: readonly Reconciliation[], selection: readonly string[]) {
-  const { filename, bytes } = buildGrl019Excel(history, selection);
+export function downloadGrl019Excel(history: readonly Reconciliation[], selection: readonly string[], currentImport: ExportImport | null) {
+  const { filename, bytes } = buildGrl019Excel(history, selection, undefined, currentImport);
   const blob = new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
