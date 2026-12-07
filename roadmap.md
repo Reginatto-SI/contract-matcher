@@ -20,9 +20,10 @@ A referência funcional é o PRD-06 em `docs/PRD/`: seção 13 (base implementad
 ## Fase 10 — evolução aprovada em 07/12/2026
 
 - [x] **10.1 — Implementação da Central integrada:** dois painéis, trading manual, contratos elegíveis, drawer, distribuição editável e PTAX por parcela sobre o backend existente.
-- [ ] **10.1 — Homologação:** aprovação visual e funcional no Lovable Preview antes da 10.2.
-- [ ] **10.2 — Identificação do pagador:** planejada, dependente da 10.1 homologada. Associações determinísticas e persistentes com amostras autorizadas e tratamento de ambiguidades.
+- [x] **10.1 — Avaliação da Central:** o responsável avaliou positivamente o fluxo da PR #44 e autorizou a 10.2. As verificações de homologação operacional completa seguem abaixo.
+- [x] **10.2 — Implementação:** identificação pelo CNPJ no MEMO Sicredi e pelo vínculo comercial recíproco do GRL019. Evidência persistida pela 0011, filtro automático com correspondência inequívoca e filtro manual nas exceções.
+- [ ] **10.2 — Homologação:** verificar a 0011 e importar uma extração completa do GRL019 no ambiente isolado. Conferir TED e PIX reais já disponíveis no Preview, incluindo filiais e casos sem identificação.
 - [ ] **10.3 — Conciliação assistida:** planejada, dependente da 10.2 homologada. Sugestões exatas, combinadas e parciais, revisão de alternativas e confirmação humana.
 - [ ] Homologação operacional final: regressões financeiras, volumétricas, bancárias, dupla baixa, recarga, estorno e exportação; conferência do Excel pelo financeiro; verificar FITID em extratos reais sobrepostos. A pendência da 09 permanece explícita e suas regressões integram o aceite da 10.1.
 
-Preservar migrations 0000–0010, GRL053, histórico e segurança. Não repetir migrations confirmadas ou iniciar as próximas etapas sem aceite. A 10.1 deve reutilizar o backend existente, sem migration por padrão.
+A 10.2 acrescenta a migration incremental 0011 à cadeia existente. A homologação da identificação fiscal precede o início da 10.3.

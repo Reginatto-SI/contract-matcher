@@ -119,6 +119,37 @@ export type Database = {
         }
         Relationships: []
       }
+      grl019_vinculos_comerciais: {
+        Row: {
+          contract_key: string
+          company_scope: string
+          shipment: string
+          trading_ref: string
+          clifor: string
+          cnpj: string
+          legal_name: string
+          source_import_id: string
+          verified: boolean
+        }
+        Insert: Database["public"]["Tables"]["grl019_vinculos_comerciais"]["Row"]
+        Update: Partial<Database["public"]["Tables"]["grl019_vinculos_comerciais"]["Row"]>
+        Relationships: [
+          {
+            foreignKeyName: "grl019_vinculos_comerciais_contract_key_grl019_contratos_key_fk"
+            columns: ["contract_key"]
+            isOneToOne: false
+            referencedRelation: "grl019_contratos"
+            referencedColumns: ["key"]
+          },
+          {
+            foreignKeyName: "grl019_vinculos_comerciais_source_import_id_grl019_imports_id_fk"
+            columns: ["source_import_id"]
+            isOneToOne: false
+            referencedRelation: "grl019_imports"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       grl019_imports: {
         Row: {
           arquivo: string
@@ -459,6 +490,7 @@ export type Database = {
       grl019_ofx_link_manual: { Args: { p_entry_id: string; p_payment_id: string; p_revision: string }; Returns: Json }
       grl019_ofx_export_state: { Args: { p_revision: string; p_entry_ids: string[] }; Returns: Json }
       grl019_ofx_list: { Args: { p_filter: Json }; Returns: Json }
+      grl019_ofx_payer: { Args: { p_entry_id: string; p_revision: string }; Returns: Json }
       grl019_ofx_classify: { Args: { p_id: string; p_non_grain: boolean }; Returns: undefined }
       grl019_registrar_importacao:
         | {

@@ -7,6 +7,8 @@ on:
       - 'src/components/grl019/**'
       - 'src/lib/grl019/**'
       - 'src/test/grl019-*.test.*'
+      - 'drizzle/**'
+      - 'scripts/test-grl019-db.mjs'
       - '.github/workflows/grl019-check.yml'
 
 permissions:
@@ -28,3 +30,4 @@ jobs:
       - run: bun run build
       - run: bun x tsc --noEmit -p tsconfig.app.json
       - run: bun run test src/test/grl019-table.test.tsx src/test/grl019-session.test.ts src/test/grl019-history-store.test.ts src/test/grl019-export.test.tsx src/test/grl019-ofx.test.tsx src/test/grl019-bank-flow.test.tsx src/test/grl019-volume.test.ts
+      - run: node scripts/test-grl019-db.mjs

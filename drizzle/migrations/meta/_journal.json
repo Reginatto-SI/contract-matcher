@@ -78,6 +78,13 @@
       "when": 1796663972664,
       "tag": "0010_grl019_revisao_bancaria",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796671477237,
+      "tag": "0011_grl019_identificacao_pagador",
+      "breakpoints": true
     }
   ]
 }

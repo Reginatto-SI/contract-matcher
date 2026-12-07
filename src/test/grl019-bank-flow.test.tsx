@@ -8,14 +8,14 @@ import type { Reconciliation } from "@/lib/grl019/session";
 import { workspaceCredit, workspaceReport } from "./fixtures/grl019-workspace";
 import { demoCurrentImport, demoHistory } from "./fixtures/grl019-export";
 
-const api = vi.hoisted(() => ({ load: vi.fn(), confirm: vi.fn(), list: vi.fn(), reverse: vi.fn(), link: vi.fn() }));
+const api = vi.hoisted(() => ({ load: vi.fn(), confirm: vi.fn(), list: vi.fn(), reverse: vi.fn(), link: vi.fn(), payer: vi.fn() }));
 vi.mock("@/lib/grl019/history-store", async (original) => ({
   ...await original<typeof import("@/lib/grl019/history-store")>(),
   loadCloudData: api.load, confirmOnServer: api.confirm, reverseOnServer: api.reverse, linkManualOnServer: api.link,
 }));
 vi.mock("@/lib/grl019/ofx-store", async (original) => ({
   ...await original<typeof import("@/lib/grl019/ofx-store")>(),
-  bankContext: async () => ({ accounts: [] }), listBankEntries: api.list,
+  bankContext: async () => ({ accounts: [] }), listBankEntries: api.list, identifyFiscalPayer: api.payer,
 }));
 
 beforeEach(() => vi.clearAllMocks());
@@ -490,3 +490,76 @@ it("vincula uma baixa anterior de contrato quitado sem repetir a baixa nem bloqu
   expect(screen.queryByText("00041001")).not.toBeInTheDocument();
   expect(screen.queryByRole("region", { name: "Conciliações manuais compatíveis" })).not.toBeInTheDocument();
 }, 10_000);
+
+it("restringe os contratos por chaves fiscais e recupera a seleção manual em crédito ambíguo", async () => {
+  const ted = workspaceCredit("fiscal-ted", "TED sintético", 90_000);
+  const pix = workspaceCredit("fiscal-pix", "PIX sintético", 91_000);
+  const latest = { ...workspaceReport, id: "fiscal", importedAt: "2026-12-05T12:00:00Z" };
+  api.load.mockResolvedValue({ rows: [], latest, revision: "80", shared: [], fiscalPayerAvailable: true });
+  api.list.mockResolvedValue({ rows: [ted, pix], total: 2 });
+  api.payer.mockImplementation(async (id) => id === ted.id ? {
+    status: "identified", name: "Trading Campo Claro", clifor: "0049",
+    contractKeys: [latest.keys[0], latest.keys[1], latest.keys[4]],
+  } : { status: "ambiguous" });
+
+  openModule();
+  const tedRow = await screen.findByRole("button", { name: /^TED sintético/ });
+  await waitFor(() => expect(tedRow).toBeEnabled());
+  fireEvent.click(tedRow);
+  expect(await screen.findByText(/CNPJ conferido no GRL019/)).toBeVisible();
+  expect(api.payer).toHaveBeenCalledWith(ted.id, "80", expect.any(AbortSignal));
+  expect(screen.getByRole("button", { name: /^Trading Trading Campo Claro/ })).toBeDisabled();
+  expect(screen.getByRole("checkbox", { name: /Selecionar contrato 81001/ })).toBeEnabled();
+  expect(screen.getByRole("checkbox", { name: /Selecionar contrato 81002/ })).toBeEnabled();
+  for (const mx of ["81003", "81004", "81005"]) {
+    expect(screen.queryByRole("checkbox", { name: new RegExp(`Selecionar contrato ${mx}`) })).not.toBeInTheDocument();
+  }
+  fireEvent.click(screen.getByRole("checkbox", { name: /Selecionar contrato 81001/ }));
+  fireEvent.change(contractAmount(), { target: { value: "900,00" } });
+  tab("Contratos");
+  tab("Conciliação");
+  expect(contractAmount()).toHaveValue("900,00");
+  expect(api.payer).toHaveBeenCalledTimes(1);
+
+  const pixRow = screen.getByRole("button", { name: /^PIX sintético/ });
+  await waitFor(() => expect(pixRow).toBeEnabled());
+  fireEvent.click(pixRow);
+  expect(await screen.findByText(/Pagador ambíguo/)).toBeVisible();
+  expect(screen.getByRole("checkbox", { name: /Selecionar contrato 81004/ })).toBeEnabled();
+  await chooseTrading("Trading da Serra");
+  expect(screen.queryByRole("checkbox", { name: /Selecionar contrato 81001/ })).not.toBeInTheDocument();
+
+  fireEvent.click(tedRow);
+  await screen.findByText(/CNPJ conferido no GRL019/);
+  expect(contractAmount()).toHaveValue("900,00");
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(api.confirm).not.toHaveBeenCalled();
+});
+
+it("preserva o rascunho após reimportação e exige resolver a divergência fiscal antes de confirmar", async () => {
+  const credit = workspaceCredit("fiscal-draft", "Crédito em revisão de rascunho", 90_000);
+  const latest = { ...workspaceReport, id: "fiscal", importedAt: "2026-12-05T12:00:00Z" };
+  api.load.mockResolvedValue({ rows: [], latest, revision: "80", shared: [], fiscalPayerAvailable: true });
+  api.list.mockResolvedValue({ rows: [credit], total: 1 });
+  api.payer.mockImplementation(async (_id, rev) => rev === "80" ? { status: "unidentified" } : {
+    status: "identified", name: "Trading da Serra", clifor: "0031", contractKeys: [latest.keys[3]],
+  });
+  openModule();
+  await chooseDraftCredit();
+  await screen.findByText(/Pagador não identificado/);
+  fireEvent.click(screen.getByRole("checkbox", { name: /Selecionar contrato 81001/ }));
+  fireEvent.change(contractAmount(), { target: { value: "900,00" } });
+  expect(confirmButton()).toBeEnabled();
+
+  api.load.mockResolvedValue({ rows: [], latest: { ...latest, id: "fiscal-reimportado" }, revision: "81", shared: [], fiscalPayerAvailable: true });
+  fireEvent.click(screen.getByRole("button", { name: "Atualizar recebimentos" }));
+  await waitFor(() => expect(api.load).toHaveBeenCalledTimes(2));
+  await chooseDraftCredit();
+  expect(await screen.findByText(/O rascunho contém contratos fora do vínculo fiscal/)).toBeVisible();
+  expect(contractAmount()).toHaveValue("900,00");
+  expect(confirmButton()).toBeDisabled();
+  expect(api.confirm).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("checkbox", { name: /Selecionar contrato 81001/ }));
+  expect(screen.queryByText(/O rascunho contém contratos fora do vínculo fiscal/)).not.toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: /Selecionar contrato 81004/ })).toBeEnabled();
+});

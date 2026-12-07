@@ -3,6 +3,12 @@ import { readValidatedXlsxSheet, type RawRow } from "@/lib/parseXlsx";
 import { GRL019_LAYOUT } from "./layout";
 import { parseGrl019 } from "./parse";
 
+const commercialFields = new Set([
+  "CONTRATO", "COD.EMPRESA", "EMPRESA", "COD.CLIFOR", "NOME/RAZÃO SOCIAL", "CPF/CNPJ",
+  "TP FATURAMENTO", "CONTRATO VINCULADO", "CLIFOR CONTR. VINCULADO",
+]);
+const commercialIds = new Set(["CONTRATO", "COD.EMPRESA", "COD.CLIFOR", "CPF/CNPJ", "CONTRATO VINCULADO", "CLIFOR CONTR. VINCULADO"]);
+
 export interface ReportColumn {
   id: string;
   label: string;
@@ -87,7 +93,24 @@ export async function readGrl019Report(file: File) {
     if (Object.keys(formattedIds).length) contract.formattedIds = formattedIds;
   }
 
-  return { ...parsed, columns, arquivo: file.name };
+  const commercialColumns = columns.flatMap(({ label, key }, index) => {
+    const header = label.normalize("NFC").trim().replace(/\s+/g, " ").toUpperCase();
+    return commercialFields.has(header) ? [{ header, key, index }] : [];
+  });
+  const billingKey = commercialColumns.find(({ header }) => header === "TP FATURAMENTO")?.key;
+  const commercialShipments = rows.flatMap((row) => {
+    if (!billingKey || !/^EXPEDI[CÇ]/i.test(String(row[billingKey] ?? "").trim()) || typeof row.__rowNum__ !== "number") return [];
+    const sourceRow = row.__rowNum__;
+    return [Object.fromEntries(commercialColumns.map(({ header, key, index }) => {
+      const cell = sheet[XLSX.utils.encode_cell({ r: sourceRow, c: range.s.c + index })] as XLSX.CellObject | undefined;
+      const formatted = commercialIds.has(header) && cell?.t === "n" && cell.w && /^0\d+$/.test(cell.w);
+      return [header, String(formatted ? cell.w : row[key] ?? "").trim()];
+    }))];
+  }).filter((row) => row.CONTRATO);
+
+  return { ...parsed, columns, arquivo: file.name, commercialShipments };
 }
 
-export type Grl019Report = Awaited<ReturnType<typeof readGrl019Report>>;
+export type Grl019Report = Omit<Awaited<ReturnType<typeof readGrl019Report>>, "commercialShipments"> & {
+  commercialShipments?: Record<string, string>[];
+};

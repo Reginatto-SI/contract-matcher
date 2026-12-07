@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
-  bigint, bigserial, boolean, check, date as civilDate, index, integer, jsonb, pgPolicy, pgTable, text, timestamp, unique, uuid,
+  bigint, bigserial, boolean, check, date as civilDate, index, integer, jsonb, pgPolicy, pgTable, primaryKey, text, timestamp, unique, uuid,
 } from "drizzle-orm/pg-core";
 
 // A migration SQL também contém funções, GRANTs e a transição de versões legadas.
@@ -81,6 +81,21 @@ export const grl019PendingContracts = pgTable("grl019_pendencias", {
   index("grl019_pendencias_source_idx").on(table.sourceImportId),
   index("grl019_pendencias_number_idx").on(table.number),
   teamRead("Equipe le pendencias"),
+]).enableRLS();
+
+export const grl019CommercialLinks = pgTable("grl019_vinculos_comerciais", {
+  contractKey: text("contract_key").notNull().references(() => grl019Contracts.key),
+  companyScope: text("company_scope").notNull(),
+  shipment: text("shipment").notNull(),
+  tradingRef: text("trading_ref").notNull(),
+  clifor: text("clifor").notNull(),
+  cnpj: text("cnpj").notNull(),
+  legalName: text("legal_name").notNull(),
+  sourceImportId: uuid("source_import_id").notNull().references(() => grl019Imports.id),
+  verified: boolean("verified").notNull(),
+}, (table) => [
+  primaryKey({ name: "grl019_vinculos_comerciais_pk", columns: [table.contractKey, table.companyScope, table.shipment, table.tradingRef, table.clifor, table.cnpj] }),
+  index("grl019_vinculos_comerciais_scope_document_idx").on(table.companyScope, table.cnpj),
 ]).enableRLS();
 
 export const grl019Reconciliations = pgTable("grl019_conciliacoes", {

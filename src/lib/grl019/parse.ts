@@ -72,7 +72,7 @@ export function parseMoeda(v: unknown): Moeda | null {
   return usd === brl ? null : usd ? "USD" : "BRL";
 }
 
-// Unidade de trabalho = contratos de RECEBIMENTO (agricultor); expedições só contam no resumo.
+// Apenas recebimentos compõem o cadastro financeiro. O leitor da planilha extrai a projeção comercial das expedições.
 export function parseGrl019(rows: RawRow[]): Grl019Import {
   const contratos: Grl019Contrato[] = [];
   let expedicoes = 0;
