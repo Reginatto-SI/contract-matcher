@@ -2,7 +2,7 @@ import { formatBalance, formatCents, formatPtax, PTAX_SCALE, USD_UNITS_PER_CENT 
 import { toCents } from "./parse";
 import type { Candidato } from "./reconcile";
 import type { ContractAccount, DraftAllocation, selectionIssue } from "./session";
-import { displayCivil, volumeNumber, type ContractTerms, type volumeSummary } from "./volume";
+import { displayCivil, volumeNumber, type contractChronology, type ContractTerms, type volumeSummary } from "./volume";
 import type { ReportColumn } from "./report";
 
 export interface SessionCandidate extends Candidato {
@@ -15,6 +15,7 @@ export interface SessionCandidate extends Candidato {
   terms?: ContractTerms;
   lastReceipt?: string | null;
   lastConfirmation?: string | null;
+  chronology?: ReturnType<typeof contractChronology>;
 }
 
 type SystemColumn = {

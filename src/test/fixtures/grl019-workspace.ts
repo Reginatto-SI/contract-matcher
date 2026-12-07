@@ -4,7 +4,7 @@ import { currentReport } from "./grl019-export";
 
 const weight = "PESO CONTRATADO";
 const price = "PREÇO UNIT. S/ICMS";
-const columns = ["CONTRATO CLIENTE", "DESC.ITEM", weight, price, "DATA EMISSÃO", "DATA VENCTO"];
+const columns = ["CONTRATO CLIENTE", "DESC.ITEM", weight, price, "PESO ENTREGUE", "DATA EMISSÃO", "DATA VENCTO", "DATA PAGAMENTO"];
 
 const data = [
   ["81001", "00041001", "Ana Prado", "Milho", 500000, 240000, 125, "BRL", "71", "Trading Campo Claro"],
@@ -21,8 +21,8 @@ export const workspaceReport = currentReport(data.map(([contract, clientContract
     identity: '["0007","",""]', currency, negotiatedCents: negotiated * 100, linkedContract: "000981", trading,
   };
   return { contract: snapshot, name, fields: {
-    "CONTRATO CLIENTE": clientContract, "DESC.ITEM": product, [weight]: kg, [price]: sackPrice,
-    "DATA EMISSÃO": "18/11/2026", "DATA VENCTO": "30/12/2026",
+    "CONTRATO CLIENTE": clientContract, "DESC.ITEM": product, [weight]: kg, [price]: sackPrice, "PESO ENTREGUE": kg / 2,
+    "DATA EMISSÃO": "18/11/2026", "DATA VENCTO": "30/12/2026", "DATA PAGAMENTO": "18/12/2026",
   } };
 }));
 workspaceReport.report.columns.push(...columns.map((label) => ({ label, key: label, id: label, date: false, date1904: false })));

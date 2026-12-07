@@ -23,6 +23,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "@/hooks/use-toast";
@@ -38,8 +39,8 @@ import {
   allocationColumnIds, cellText, mergePreferences, normalizeSearch, originalSearchText, preferenceKey, readPreferences, sortCandidates, systemColumns,
   sanitizePreferences, type ColumnPreference, type ColumnSort, type SessionCandidate,
 } from "@/lib/grl019/table-view";
-import { civilDate, civilInCuiaba, displayCivil, indexActiveParcels, makeContractTerms, todayCuiaba, volumeSummary } from "@/lib/grl019/volume";
-import { eligibleBankContract, workspaceColumns, workspaceDefaults, workspaceVolumes } from "@/lib/grl019/workspace";
+import { civilDate, civilInCuiaba, contractChronology, displayCivil, indexActiveParcels, makeContractTerms, todayCuiaba, volumeSummary } from "@/lib/grl019/volume";
+import { eligibleBankContract, mergeWorkspacePreferences, workspaceColumns, workspaceDefaults, workspaceVolumes } from "@/lib/grl019/workspace";
 import { cn } from "@/lib/utils";
 
 const initialColumns: ReportColumn[] = [...GRL019_LAYOUT.requiredColumns, "CONTRATO CLIENTE"].map((label) => ({
@@ -76,6 +77,7 @@ interface DraftContract {
 
 interface Draft {
   reviewedRevision: string | null;
+  reviewedChronology: string | null;
   reference: string;
   receivedOn: string;
   ptaxText: string;
@@ -83,7 +85,8 @@ interface Draft {
   showSelected: boolean;
 }
 const emptyDraft = (): Draft => ({
-  reviewedRevision: null, reference: "", receivedOn: todayCuiaba(), ptaxText: "", contracts: new Map(), showSelected: false,
+  reviewedRevision: null, reviewedChronology: null, reference: "", receivedOn: todayCuiaba(), ptaxText: "",
+  contracts: new Map(), showSelected: false,
 });
 const workspacePreferenceKey = "grl019.workspace-columns.v1";
 const workspaceColumnById = new Map(workspaceColumns.map((column) => [column.id, column]));
@@ -116,8 +119,7 @@ export default function Grl019() {
   const [bankPreferences, setBankPreferences] = useState(() => {
     try {
       const saved = sanitizePreferences(JSON.parse(localStorage.getItem(workspacePreferenceKey) ?? "[]"));
-      return [...saved.filter(({ id }) => workspaceColumnById.has(id)),
-        ...workspaceDefaults.filter(({ id }) => !saved.some((preference) => preference.id === id))];
+      return mergeWorkspacePreferences(saved);
     } catch { return workspaceDefaults; }
   });
   const [storedImport, setStoredImport] = useState<StoredImport | null>(null);
@@ -139,7 +141,8 @@ export default function Grl019() {
   const [draft, setDraft] = inWorkspace ? [bankDraft, setBankDraft] : [manualDraft, setManualDraft];
   const { reference, ptaxText, showSelected } = draft;
   const receivedOn = inWorkspace ? bankCredit?.postedOn ?? "" : draft.receivedOn;
-  const validReceivedOn = civilDate(receivedOn) === receivedOn;
+  const normalizedReceivedOn = civilDate(receivedOn);
+  const validReceivedOn = normalizedReceivedOn === receivedOn;
   const [draftReview, setDraftReview] = useState<{ revision: string; tab: string } | null>(null);
   const referenceInput = useRef<HTMLInputElement>(null);
   const contractSearchInput = useRef<HTMLInputElement>(null);
@@ -213,7 +216,8 @@ export default function Grl019() {
       if (previous?.amount === undefined && item.amount !== undefined) contracts.delete(key);
       if (item.amount === undefined && !item.ptax) contracts.delete(key);
       else contracts.set(key, item);
-      return { ...current, contracts };
+      const selectionChanged = (previous?.amount === undefined) !== (item.amount === undefined);
+      return { ...current, contracts, reviewedChronology: selectionChanged ? null : current.reviewedChronology };
     });
   }
 
@@ -224,7 +228,7 @@ export default function Grl019() {
 
   function clearSelection() {
     setDraft((current) => ({
-      ...current, showSelected: false,
+      ...current, showSelected: false, reviewedChronology: null,
       contracts: new Map([...current.contracts].filter(([, item]) => !!item.ptax)
         .map(([key, item]) => [key, { ...item, amount: undefined }])),
     }));
@@ -414,6 +418,7 @@ export default function Grl019() {
       const draftUnits = draft?.balanceAfter != null && account.balance != null ? account.balance - draft.balanceAfter : null;
       const row: SessionCandidate = {
         terms, lastReceipt: active?.lastReceipt, lastConfirmation: active?.lastConfirmation,
+        chronology: normalizedReceivedOn ? contractChronology(terms.issuedOn, normalizedReceivedOn) : undefined,
         volume: draftUnits === null ? volume
           : volumeSummary(terms, contract.valorNegociacaoCents, contract.moeda, verified ? active?.allocations ?? [] : null, draftUnits),
         ...candidate, rowId: rowIds.get(contract)!, account, draft,
@@ -421,7 +426,7 @@ export default function Grl019() {
       };
       return row;
     });
-  }, [allCandidates, accounts, distribution.drafts, rates, rowIds, context, volumeByRow]);
+  }, [allCandidates, accounts, distribution.drafts, rates, rowIds, context, volumeByRow, normalizedReceivedOn]);
 
   const candidates = useMemo(() => {
     const query = normalizeSearch(search);
@@ -576,7 +581,12 @@ export default function Grl019() {
   const compatibleManualEntries = useMemo(() => bankCredit ? manualBankCandidates(bankCredit, history).reverse() : [], [bankCredit, history]);
   const distinctReceipt = !!bankCredit && reviewedBankRevision === revision;
   const needsReceiptReview = compatibleManualEntries.length > 0 && !distinctReceipt;
-  const canConfirm = canReview && draft.reviewedRevision === revision && !needsReceiptReview;
+  const dateExceptions = candidateRows.filter((row) => row.draft && row.chronology === "later").sort((a, b) => a.rowId - b.rowId);
+  const chronologyReviewKey = dateExceptions.length ? JSON.stringify([revision, bankCredit?.id, receivedOn,
+    dateExceptions.map((row) => [row.account.snapshot?.key, row.terms?.issuedOn])]) : null;
+  const chronologyAccepted = draft.reviewedChronology === chronologyReviewKey;
+  const canConfirm = canReview && draft.reviewedRevision === revision && !needsReceiptReview
+    && (!chronologyReviewKey || chronologyAccepted);
   const possibleReceipt = draftNeedsReview && !inWorkspace && referenciaCents !== null && validReceivedOn
     && !!context?.companyKey && history.some((payment) => !payment.reversedAt && payment.receivedCents === referenciaCents
       && payment.allocations.every(({ contract, receivedOn: day }) => snapshotCompanyScope(contract) === context.companyKey
@@ -742,7 +752,7 @@ export default function Grl019() {
     disabled={!report || saving || (workspace && (!bankCredit || staleCredit))}
     onChange={(value) => { if (value !== reference) { editDraft((current) => ({ ...current, reference: value })); setPage(0); } }} />;
 
-  const reviewNotice = (draftNeedsReview || unavailableDraftContracts.length > 0) && (
+  const reviewNotice = (draftNeedsReview || unavailableDraftContracts.length > 0 || chronologyReviewKey) && (
     <div className="space-y-2 rounded-md border border-warning p-2 text-sm">
       {draftNeedsReview && <div className="flex flex-wrap items-center justify-between gap-2">
         <p role="status">O histórico ou os saldos mudaram. Confira o rascunho antes de confirmar.
@@ -751,6 +761,22 @@ export default function Grl019() {
           if (revision !== null) setDraftReview({ revision, tab });
         }}>Conferir valores e saldos</Button>
       </div>}
+      {chronologyReviewKey && <fieldset className="min-w-0 space-y-1">
+        <legend className="font-medium">Divergência de data</legend>
+        <p>Emissões posteriores ao recebimento de {displayCivil(normalizedReceivedOn)}.</p>
+        <ul className="max-h-14 overflow-auto break-words text-xs text-muted-foreground">
+          {dateExceptions.map(({ rowId, contrato, terms }) => <li key={rowId}>
+            {contrato.contratoCliente ? `Cliente ${contrato.contratoCliente}` : `MX ${contrato.contrato}`} · {displayCivil(terms?.issuedOn)}
+          </li>)}
+        </ul>
+        <label className="flex items-start gap-2">
+          <Checkbox className="mt-0.5" checked={chronologyAccepted} disabled={saving || cloud !== "ready" || (inWorkspace && staleCredit)}
+            onCheckedChange={(checked) => setDraft((current) => ({ ...current,
+              reviewedChronology: checked === true ? chronologyReviewKey : null,
+            }))} />
+          Conferi as datas e quero prosseguir.
+        </label>
+      </fieldset>}
       {unavailableDraftContracts.length > 0 && <div>
         <p>Itens do rascunho indisponíveis no cadastro ou na seleção atual</p>
         <ul className="max-h-28 divide-y overflow-auto">
@@ -866,7 +892,7 @@ export default function Grl019() {
                   : payerPending ? "Conferindo o pagador no GRL019…"
                   : payer === "error" ? "Não foi possível conferir o pagador. Atualize os recebimentos e selecione o crédito novamente."
                   : payer?.status === "ambiguous" ? "Pagador ambíguo. Confira o comprovante e use o filtro de trading."
-                  : "Pagador não identificado. Confira o comprovante e use o filtro de trading."}
+                  : "Pagador não identificado. Confira o CNPJ completo no comprovante e use o filtro de trading."}
               </p>}
               {fiscalDraftMismatch && <p role="alert" className="text-xs text-destructive">
                 O rascunho contém contratos fora do vínculo fiscal conferido. Confira a distribuição e remova esses contratos para confirmar.
@@ -974,7 +1000,9 @@ export default function Grl019() {
                 <div className="min-w-0 space-y-1.5">
                   <Label htmlFor="grl019-received-on">Recebimento bancário</Label>
                   <Input id="grl019-received-on" type="date" value={receivedOn} disabled={!report || saving}
-                    aria-invalid={!validReceivedOn} required onChange={(event) => editDraft((current) => ({ ...current, receivedOn: event.target.value }))} />
+                    aria-invalid={!validReceivedOn} required onChange={(event) => editDraft((current) => ({
+                      ...current, receivedOn: event.target.value, reviewedChronology: null,
+                    }))} />
                 </div>
                 <div className="min-w-0 space-y-1.5">
                   <Label htmlFor="grl019-ptax">PTAX negociada (USD)</Label>
