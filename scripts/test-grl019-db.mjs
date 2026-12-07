@@ -883,22 +883,185 @@ try {
   await assert.rejects(role("authenticated", exportSql(exportRevision), claims(oldSession)), /grl019_forbidden/);
   await assert.rejects(role("anon", exportSql(exportRevision)), /permission denied/);
 
+  const cnpj = (base) => {
+    const digit = (text, weights) => {
+      const remainder = weights.reduce((sum, weight, index) => sum + Number(text[index]) * weight, 0) % 11;
+      return remainder < 2 ? "0" : String(11 - remainder);
+    };
+    const first = base + digit(base, [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]);
+    return first + digit(first, [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]);
+  };
+  const mainDocument = cnpj("000004560001");
+  const branchDocument = cnpj("000004560002");
+  const outsideDocument = cnpj("000004570001");
+  const invalidDocument = mainDocument.slice(0, -1) + (Number(mainDocument.at(-1)) + 1) % 10;
+  const formatted = mainDocument.replace(/^(..)(...)(...)(....)(..)$/, "$1.$2.$3/$4-$5");
+  const tedMemo = (doc) => `TED 00001234567891 - ${doc} Trading Sintética`;
+  const exactTedMemo = (separator, doc) => `TED${separator}00001234567891 ${doc} Trading Sintética`;
+  const pixMemo = (doc) => `RECEBIMENTO PIX-PIX_CRED ${doc} Nome no Extrato`;
+  await ofxImport([
+    bankFile(accountsOfx[0], [
+      rowOfx("fiscal-ted", 200, { memo: tedMemo(formatted) }),
+      rowOfx("fiscal-pix", 201, { memo: pixMemo(mainDocument) }),
+      rowOfx("fiscal-filial", 202, { memo: pixMemo(branchDocument) }),
+      rowOfx("fiscal-invalid", 203, { memo: tedMemo(invalidDocument) }),
+      rowOfx("fiscal-reference", 204, { memo: `TED ${mainDocument} Nome no Extrato`, reference: mainDocument }),
+      rowOfx("fiscal-cpf", 205, { memo: pixMemo("000.000.001-91") }),
+      rowOfx("fiscal-ambiguous", 206, { memo: pixMemo(`${mainDocument} Trading ${branchDocument}`) }),
+      rowOfx("fiscal-generic", 207, { memo: `CRÉDITO ${mainDocument} Nome no Extrato` }),
+      rowOfx("fiscal-ted-hifen", 210, { memo: exactTedMemo("-", mainDocument) }),
+      rowOfx("fiscal-ted-espaco", 211, { memo: exactTedMemo(" ", mainDocument) }),
+      rowOfx("fiscal-ted-hifen-invalido", 212, { memo: exactTedMemo("-", invalidDocument) }),
+      rowOfx("fiscal-ted-hifen-ambiguo", 213, { memo: exactTedMemo("-", `${mainDocument} Trading ${branchDocument}`) }),
+      rowOfx("fiscal-ted-hifen-so-referencia", 214, { memo: `TED-${mainDocument} Nome no Extrato`, reference: mainDocument }),
+    ]),
+    bankFile(accountsOfx[8], [
+      rowOfx("fiscal-outer-mismatch", 208, { memo: tedMemo(mainDocument) }),
+      rowOfx("fiscal-outer", 209, { memo: tedMemo(outsideDocument) }),
+    ]),
+  ]);
+  await sql(await readFile(new URL("../drizzle/migrations/0011_grl019_identificacao_pagador.sql", import.meta.url), "utf8"), true);
+  assert.equal(await auth("SELECT public.grl019_data_revision()->>'catalogVersion';"), "8");
+  const fiscalTed = await bankRow("fiscal-ted");
+  const payerSql = (entry, rev) => `SELECT public.grl019_ofx_payer(${literal(entry)}, ${literal(rev)});`;
+  const payer = async (entry) => JSON.parse(await auth(payerSql(entry, await revision())));
+  assert.deepEqual(await payer(fiscalTed.id), { status: "unidentified" });
+  const fiscalRow = (mx, farmer, exp, clifor, name, scope = "71") => {
+    const row = contract(mx, { code: scope, company: `Cooperativa Sintética ${scope}`, owner: farmer,
+      linked: exp, trading: `${clifor} - ${name}` });
+    row.original["NOME/RAZÃO SOCIAL"] = `Agricultor ${farmer}`;
+    row.original["CPF/CNPJ"] = "000.000.001-91";
+    return row;
+  };
+  const shipment = (r, clifor, name, doc) => ({
+    "CONTRATO": r.original["CONTRATO VINCULADO"], "COD.EMPRESA": r.original["COD.EMPRESA"], "EMPRESA": r.original.EMPRESA,
+    "COD.CLIFOR": clifor, "NOME/RAZÃO SOCIAL": name, "CPF/CNPJ": doc, "TP FATURAMENTO": "EXPEDIÇÃO",
+    "CONTRATO VINCULADO": r.original.CONTRATO, "CLIFOR CONTR. VINCULADO": `${r.original["COD.CLIFOR"]} - ${r.original["NOME/RAZÃO SOCIAL"]}`,
+  });
+  const firstFarmer = fiscalRow("FISCAL-A", "001", "000900", "035", "Trading Sintética");
+  const secondFarmer = fiscalRow("FISCAL-B", "002", "000901", "035", "Trading Sintética");
+  const branchFarmer = fiscalRow("FISCAL-C", "003", "000902", "036", "Trading Sintética");
+  const outsideFarmer = fiscalRow("FISCAL-A", "004", "000900", "035", "Trading Sintética", "72");
+  const noShipment = fiscalRow("FISCAL-SEM", "005", "000903", "035", "Trading Sintética");
+  const mainShipment = shipment(firstFarmer, "035", "Trading Sintética", formatted);
+  const otherShipment = shipment(secondFarmer, "035", "Trading Sintética", mainDocument);
+  const branchShipment = shipment(branchFarmer, "036", "Trading Sintética", branchDocument);
+  const outsideShipment = shipment(outsideFarmer, "035", "Trading Sintética", outsideDocument);
+  const fiscalImportSql = (id, previousId, rev, rows, exp) => `SELECT public.grl019_registrar_importacao(
+    ${literal(id)}, 'fiscal-sintetico.xlsx', ${rows.length + exp.length}, ${rows.length}, ${exp.length},
+    ${literal(JSON.stringify({ ...report(rows, true), commercialShipments: exp }))}, ${literal(previousId)}, ${literal(rev)});`;
+  const fiscalImportId = randomUUID();
+  const fiscalRevision = await revision();
+  const syntheticRows = [firstFarmer, secondFarmer, branchFarmer, outsideFarmer, noShipment];
+  const sourceRows = [mainShipment, otherShipment, branchShipment, outsideShipment];
+  const command = fiscalImportSql(fiscalImportId, integratedId, fiscalRevision, syntheticRows, sourceRows);
+  const fiscalSaved = JSON.parse(await auth(command));
+  assert.deepEqual(JSON.parse(await auth(command)), fiscalSaved);
+  await assert.rejects(auth(fiscalImportSql(fiscalImportId, integratedId, fiscalRevision, syntheticRows, [])), /grl019_stale_import/);
+  assert.equal(Object.keys(fiscalSaved.keys).length, 5);
+  assert.equal(await sql("SELECT count(*) FROM public.grl019_vinculos_comerciais;"), "4");
+  assert.equal(await sql("SELECT count(*) FROM public.grl019_contratos WHERE starts_with(contract, '00090');"), "0");
+  assert.equal(await sql("SELECT report::jsonb ? 'commercialShipments' FROM public.grl019_imports WHERE report IS NOT NULL;"), "f");
+  await assert.rejects(auth(payerSql(fiscalTed.id, fiscalRevision)), /grl019_history_changed/);
+  const name = "TRADING SINTÉTICA";
+  const matchesMain = { status: "identified", clifor: "035", name, contractKeys: [keyOf("71", "FISCAL-A"), keyOf("71", "FISCAL-B")] };
+  const hyphenTed = await bankRow("fiscal-ted-hifen");
+  const beforeCommercialReview = await revision();
+  assert.deepEqual(await payer(hyphenTed.id), { status: "unidentified" });
+  await sql(await readFile(new URL("../drizzle/migrations/0012_grl019_revisao_vinculos_comerciais.sql", import.meta.url), "utf8"), true);
+  await assert.rejects(auth(payerSql(hyphenTed.id, beforeCommercialReview)), /grl019_history_changed/);
+  assert.deepEqual(await payer(hyphenTed.id), matchesMain);
+  assert.deepEqual(await payer((await bankRow("fiscal-ted-espaco")).id), matchesMain);
+  assert.equal((await bankRow("fiscal-ted-hifen")).memo, exactTedMemo("-", mainDocument));
+  assert.deepEqual(await payer(fiscalTed.id), matchesMain);
+  assert.deepEqual(await payer((await bankRow("fiscal-pix")).id), matchesMain);
+  assert.deepEqual(await payer((await bankRow("fiscal-filial")).id), { status: "identified", clifor: "036", name,
+    contractKeys: [keyOf("71", "FISCAL-C")] });
+  assert.deepEqual(await payer((await bankRow("fiscal-outer")).id), { status: "identified", clifor: "035", name,
+    contractKeys: [keyOf("72", "FISCAL-A")] });
+  for (const fitid of ["fiscal-outer-mismatch", "fiscal-invalid", "fiscal-reference", "fiscal-cpf", "fiscal-generic",
+    "fiscal-ted-hifen-invalido", "fiscal-ted-hifen-so-referencia"]) {
+    assert.deepEqual(await payer((await bankRow(fitid)).id), { status: "unidentified" });
+  }
+  assert.deepEqual(await payer((await bankRow("fiscal-ambiguous")).id), { status: "ambiguous" });
+  assert.deepEqual(await payer((await bankRow("fiscal-ted-hifen-ambiguo")).id), { status: "ambiguous" });
+  assert.equal((await bankRow("fiscal-ted")).memo, tedMemo(formatted));
+  await assert.rejects(auth("SELECT count(*) FROM public.grl019_vinculos_comerciais;"), /permission denied/);
+  await assert.rejects(role("authenticated", payerSql(fiscalTed.id, await revision()), claims(oldSession)), /grl019_forbidden/);
+
+  const partialFiscalId = randomUUID();
+  await auth(fiscalImportSql(partialFiscalId, fiscalImportId, await revision(), [firstFarmer, secondFarmer, branchFarmer, noShipment], []));
+  assert.deepEqual(await payer(fiscalTed.id), matchesMain);
+  assert.equal(await sql("SELECT count(*) FROM public.grl019_vinculos_comerciais;"), "4");
+
+  const fiscalBranch = await bankRow("fiscal-filial");
+  const fiscalOutside = await bankRow("fiscal-outer");
+  const originalScope = await payer(fiscalOutside.id);
+  const incompleteShipmentId = randomUUID();
+  await auth(fiscalImportSql(incompleteShipmentId, partialFiscalId, await revision(), [firstFarmer, secondFarmer], [
+    { ...mainShipment, "CPF/CNPJ": "", "NOME/RAZÃO SOCIAL": "", "CLIFOR CONTR. VINCULADO": "-" },
+    branchShipment, outsideShipment,
+  ]));
+  assert.deepEqual(await payer(hyphenTed.id), matchesMain);
+  assert.equal(await sql("SELECT count(*) FROM public.grl019_vinculos_comerciais;"), "4");
+
+  const contradictedShipmentId = randomUUID();
+  const partialConflict = fiscalImportSql(contradictedShipmentId, incompleteShipmentId, await revision(), [secondFarmer], [
+    { ...mainShipment, "CPF/CNPJ": outsideDocument },
+    { ...branchShipment, "CLIFOR CONTR. VINCULADO": "Agricultor Incompatível" },
+  ]);
+  const conflictSaved = await auth(partialConflict);
+  assert.equal(await auth(partialConflict), conflictSaved);
+  assert.deepEqual(await payer(hyphenTed.id), { status: "ambiguous" });
+  assert.deepEqual(await payer(fiscalBranch.id), { status: "ambiguous" });
+  assert.deepEqual(await payer(fiscalOutside.id), originalScope);
+  assert.equal(await sql(`SELECT count(*) FROM public.grl019_vinculos_comerciais WHERE verified AND source_import_id = '${fiscalImportId}';`), "4");
+  assert.equal(await sql(`SELECT count(*) FROM public.grl019_vinculos_comerciais WHERE NOT verified AND source_import_id = '${contradictedShipmentId}';`), "2");
+
+  const reprisedReceiptId = randomUUID();
+  await auth(fiscalImportSql(reprisedReceiptId, contradictedShipmentId, await revision(), [firstFarmer, secondFarmer, branchFarmer], []));
+  assert.deepEqual(await payer(hyphenTed.id), { status: "ambiguous" });
+  assert.deepEqual(await payer(fiscalBranch.id), { status: "ambiguous" });
+
+  const confirmedBranchId = randomUUID();
+  await auth(fiscalImportSql(confirmedBranchId, reprisedReceiptId, await revision(), [firstFarmer, secondFarmer, branchFarmer], [branchShipment]));
+  assert.deepEqual(await payer(hyphenTed.id), { status: "ambiguous" });
+  assert.deepEqual(await payer(fiscalBranch.id), { status: "identified", clifor: "036", name,
+    contractKeys: [keyOf("71", "FISCAL-C")] });
+  assert.deepEqual(await payer(fiscalOutside.id), originalScope);
+
+  const ambiguousFiscalId = randomUUID();
+  await auth(fiscalImportSql(ambiguousFiscalId, confirmedBranchId, await revision(), [firstFarmer, secondFarmer, branchFarmer],
+    [mainShipment, { ...mainShipment, "CPF/CNPJ": outsideDocument }, { ...branchShipment, "CONTRATO VINCULADO": "OUTRO-MX" }]));
+  assert.deepEqual(await payer(fiscalTed.id), { status: "ambiguous" });
+  assert.deepEqual(await payer(fiscalBranch.id), { status: "ambiguous" });
+  const revalidatedFiscalId = randomUUID();
+  await auth(fiscalImportSql(revalidatedFiscalId, ambiguousFiscalId, await revision(), [firstFarmer, secondFarmer, branchFarmer],
+    [mainShipment, otherShipment, branchShipment]));
+  assert.deepEqual(await payer(fiscalTed.id), { status: "ambiguous" });
+  assert.deepEqual(await payer(fiscalBranch.id), { status: "identified", clifor: "036", name,
+    contractKeys: [keyOf("71", "FISCAL-C")] });
+  assert.equal(await sql("SELECT count(*) FROM public.grl019_vinculos_comerciais;"), "5");
+  assert.equal(await sql("SELECT allocations FROM public.grl019_conciliacoes WHERE id = 'ref-active-manual';"), manualSnapshots);
+  assert.equal(await auth("SELECT grl019_ofx_vinculos FROM public.grl019_ofx_vinculos WHERE reconciliation_id = 'ref-active-manual';"), bankHistoryBefore);
+
   const globalAttempts = await Promise.all(Array.from({ length: 36 }, (_, index) =>
     service(`SELECT public.grl019_begin_team_login('${generation}', 'unique-${index}');`)));
   assert.equal(globalAttempts.filter(Boolean).length, 33);
   // A rotação só confirma após as escritas bancárias e financeiras entrarem na fila.
   const rotationRev = await revision();
   const rotation = service(`BEGIN; SELECT public.grl019_rotate_team_sessions('${nextGeneration}');
-    ${queuedWrites(4)} COMMIT;`);
+    ${queuedWrites(5)} COMMIT;`);
   await waitForGrantedLock();
-  const [rotateResult, deniedImport, deniedClassify, deniedConfirmation, deniedLink] = await Promise.allSettled([
+  const [rotateResult, deniedImport, deniedClassify, deniedConfirmation, deniedLink, deniedFiscalImport] = await Promise.allSettled([
     rotation, ofxImport([bankFile(accountsOfx[0], [rowOfx("sessao-revogada")])]),
     auth(`SELECT public.grl019_ofx_classify(${literal(mark.id)}, true);`),
     confirmBank("int-revoked", manualBank, 100, [allocation(bankBrl, 100)], rotationRev),
     linkManual("int-manual-date", manualBank, rotationRev),
+    auth(fiscalImportSql(randomUUID(), revalidatedFiscalId, rotationRev, [branchFarmer], [branchShipment])),
   ]);
   assert.equal(rotateResult.status, "fulfilled", rotateResult.reason?.message);
-  for (const denial of [deniedImport, deniedClassify, deniedConfirmation, deniedLink]) {
+  for (const denial of [deniedImport, deniedClassify, deniedConfirmation, deniedLink, deniedFiscalImport]) {
     assert.equal(denial.status, "rejected");
     assert.match(denial.reason.message, /grl019_forbidden/);
   }
@@ -908,12 +1071,13 @@ try {
   assert.equal(await role("authenticated", "SELECT public.grl019_session_ok();", claims(session, { app_metadata: { pwv: nextGeneration } })), "f");
   await assert.rejects(auth("SELECT public.grl019_data_revision();"), /grl019_forbidden/);
   await assert.rejects(auth(exportSql(exportRevision)), /grl019_forbidden/);
+  await assert.rejects(auth(payerSql(fiscalTed.id, rotationRev)), /grl019_forbidden/);
   assert.equal(await auth("SELECT count(*) FROM public.grl019_imports;"), "0");
   assert.equal(await auth("SELECT count(*) FROM public.grl019_pendencias;"), "0");
   await assert.rejects(auth("SELECT public.grl019_catalog_page('');"), /grl019_forbidden/);
   await assert.rejects(service(`SELECT public.grl019_finish_team_login('${generation}', ${attempt}, '${user}', gen_random_uuid());`),
     /grl019_login_disabled/);
-  console.log("Postgres 17 isolado: migrations legadas e incremental, RLS, revogação, rate limit concorrente, cadastro consolidado, datas e volume financeiro em BRL e USD, estornos, concorrência e importação OFX de 988 lançamentos, conciliação bancária integrada e vínculos manuais, salvaguarda de dupla baixa e leitura de revisão bancária aprovados.");
+  console.log("Postgres 17 isolado: migrations até 0012, RLS, revogação concorrente, cadastro consolidado, BRL/USD, estornos, OFX, dupla baixa e identificação fiscal aprovados.");
 } finally {
   await docker(["stop", container]).catch(() => undefined);
 }

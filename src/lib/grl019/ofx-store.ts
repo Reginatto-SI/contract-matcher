@@ -56,6 +56,22 @@ export interface BankEntry extends BankReference {
   status: keyof typeof bankSituations;
 }
 
+export type FiscalPayer = { status: "identified"; name: string; clifor: string; contractKeys: string[] }
+  | { status: "unidentified" | "ambiguous" };
+
+export async function identifyFiscalPayer(entryId: string, revision: string, signal: AbortSignal): Promise<FiscalPayer> {
+  const { data, error } = await supabase.rpc("grl019_ofx_payer", { p_entry_id: entryId, p_revision: revision }).abortSignal(signal);
+  if (error) throw error;
+  if (data && typeof data === "object" && !Array.isArray(data)) {
+    if (data.status === "unidentified" || data.status === "ambiguous") return { status: data.status };
+    if (data.status === "identified" && typeof data.name === "string" && typeof data.clifor === "string" &&
+      Array.isArray(data.contractKeys) && data.contractKeys.every((key): key is string => typeof key === "string")) {
+      return { status: "identified", name: data.name, clifor: data.clifor, contractKeys: data.contractKeys };
+    }
+  }
+  throw new Error("grl019_history_incomplete");
+}
+
 export function bankCompanyLabel({ company, scope }: Pick<BankReference, "company" | "scope">) {
   return scope.startsWith("code:") ? `${company} · cód. ${scope.slice(5)}` : `${company} · vínculo por nome`;
 }

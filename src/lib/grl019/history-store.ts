@@ -126,8 +126,9 @@ export async function loadCloudData() {
   const { revision, importId, sessionId, catalogVersion, shared } = await readCloudState();
   if (epoch !== cacheEpoch) throw new Error("grl019_history_changed");
   const previous = cached?.sessionId === sessionId ? cached : null;
+  const fiscalPayerAvailable = catalogVersion === 8;
   if (previous?.revision === revision && previous.importId === importId && previous.catalogVersion === catalogVersion) {
-    return { rows: previous.rows, latest: previous.latest, revision, shared };
+    return { rows: previous.rows, latest: previous.latest, revision, shared, fiscalPayerAvailable };
   }
   const [rows, latest] = await Promise.all([
     loadHistory(), previous?.importId === importId && previous.catalogVersion === catalogVersion ? previous.latest : loadLatestImport(importId, catalogVersion),
@@ -137,7 +138,7 @@ export async function loadCloudData() {
     throw new Error("grl019_history_changed");
   }
   cached = { rows, latest, revision, importId, sessionId, catalogVersion };
-  return { rows, latest, revision, shared: after.shared };
+  return { rows, latest, revision, shared: after.shared, fiscalPayerAvailable };
 }
 
 export async function verifyExportRevision(revision: string, entryIds: string[] = []): Promise<BankExportStates | undefined> {
@@ -212,9 +213,10 @@ export async function reverseOnServer(id: string, revision: string) {
 // Postgres não aceita o caractere nulo, usado nas chaves de colunas sem título.
 const NUL = "\\u0000";
 const NUL_STORED = "\\ue000";
-function encodeReport(report: Grl019Report) {
+function encodeReport(report: Grl019Report, fiscalPayerAvailable: boolean) {
   const keys = report.columns.map(({ key }) => key);
-  return JSON.stringify({ ...report, originalEncoding: "columns", contratos: report.contratos.map(({ original, ...contract }) => ({
+  return JSON.stringify({ ...report, commercialShipments: fiscalPayerAvailable ? report.commercialShipments : undefined,
+    originalEncoding: "columns", contratos: report.contratos.map(({ original, ...contract }) => ({
     ...contract, original: keys.map((key) => original[key] ?? null),
   })) }).split(NUL).join(NUL_STORED);
 }
@@ -272,7 +274,7 @@ async function loadLatestImport(id: string | null, catalogVersion?: number): Pro
   const report = data.report ? decodeReport(data.report) : null;
   if (!report) throw new Error("grl019_history_incomplete");
   const latest = { id: data.id, report, importedAt: data.imported_at, keys: parseImportKeys(data.contract_keys, report) };
-  return (catalogVersion === 6 || catalogVersion === 7) && latest.keys ? loadCatalog(latest, catalogVersion) : latest;
+  return (catalogVersion === 6 || catalogVersion === 7 || catalogVersion === 8) && latest.keys ? loadCatalog(latest, catalogVersion) : latest;
 }
 
 interface CatalogSource {
@@ -409,10 +411,10 @@ async function loadCatalog(latest: StoredImport, catalogVersion: number): Promis
     const key = keys[index];
     if (key) return [{ row, key }];
     const { code, name } = scope(row);
-    if (catalogVersion === 7 && !row.pendencia) return [];
+    if (catalogVersion >= 7 && !row.pendencia) return [];
     const matches = registered.get(identifier(row.contrato))?.filter((other) =>
       code && other.code ? code === other.code : !!name && name === other.name) ?? [];
-    if (catalogVersion === 7 && row.pendencia && matches.length === 1 &&
+    if (catalogVersion >= 7 && row.pendencia && matches.length === 1 &&
       matches[0].row.origem?.desatualizado && !matches[0].row.pendencia) {
       matches[0].row.pendencia = row.pendencia;
       return [];
@@ -425,21 +427,22 @@ async function loadCatalog(latest: StoredImport, catalogVersion: number): Promis
 export async function saveImport(report: Grl019Report, previousId: string | null, revision: string) {
   const previous = cached;
   const epoch = cacheEpoch;
-  if (previous && previous.catalogVersion !== 7) throw new Error("grl019_catalog_upgrade");
+  if (previous && previous.catalogVersion !== 7 && previous.catalogVersion !== 8) throw new Error("grl019_catalog_upgrade");
   const id = crypto.randomUUID();
   const { data, error } = await supabase.rpc("grl019_registrar_importacao", {
     p_id: id, p_arquivo: report.arquivo, p_total: report.totalArquivo,
     p_recebimentos: report.contratos.length, p_expedicoes: report.expedicoes,
-    p_report: encodeReport(report), p_previous_import_id: previousId, p_revision: revision,
+    p_report: encodeReport(report, previous?.catalogVersion === 8), p_previous_import_id: previousId, p_revision: revision,
   });
   if (error) throw error;
   const saved = data as { importedAt: string; keys: unknown; revision: string; consolidated?: boolean };
   if (typeof saved?.importedAt !== "string" || saved.keys === null) throw new Error("grl019_history_incomplete");
-  let latest: StoredImport & { revision: string } = { id, report, importedAt: saved.importedAt, keys: parseImportKeys(saved.keys, report),
+  let latest: StoredImport & { revision: string } = { id, report: { ...report, commercialShipments: undefined },
+    importedAt: saved.importedAt, keys: parseImportKeys(saved.keys, report),
     revision: requireRevision(saved.revision) };
   if (saved.consolidated) {
     try {
-      const consolidated = await loadCatalog(latest, 7);
+      const consolidated = await loadCatalog(latest, previous?.catalogVersion ?? 7);
       const state = await readCloudState();
       if (state.importId !== id || state.revision !== latest.revision || (previous && (state.sessionId !== previous.sessionId || cacheEpoch !== epoch))) {
         throw new Error("grl019_history_changed");

@@ -65,9 +65,9 @@ O Excel mantém resumo por agricultor e parcelas por contrato. Quando a seleçã
 
 ### Retomada do projeto — estado em 07/12/2026
 
-As fases 06–09 estão implementadas e integradas à `main`. A tela piloto da Fase 10.1 está implementada para revisão. Para uma nova sessão de trabalho, consultar a versão vigente deste README, [AGENTS.md](AGENTS.md), [roadmap.md](roadmap.md) e PRD-06: seção 13 (base implementada do GRL019) e seção 14 (requisitos da central assistida); as seções 1–12 registram a evolução histórica. O código e as migrations versionadas complementam a documentação. Para GRL053, consultar seus PRDs e layouts próprios, sem aplicar as regras financeiras do GRL019.
+As fases 06–09 e a Central da Fase 10.1 foram integradas à `main`. Para retomar o GRL019, consulte os requisitos e o estado de cada etapa. [AGENTS.md](AGENTS.md) · [Roadmap](roadmap.md) · [PRD-06, seção 14](docs/PRD/PRD-06%20%E2%80%94%20Concilia%C3%A7%C3%A3o%20Banc%C3%A1ria%20GRL019%20%28V1%29.md#14-fase-10--central-de-conciliação-assistida)
 
-O responsável confirmou as estruturas do banco até 0010 por diagnósticos de leitura e relatou homologação das fases 06 e 07 e importação real na fase 08. Esses registros não constituem auditoria independente do histórico de migrations, nem homologação integral da fase 09. Não reaplicar migrations confirmadas sem verificar o estado efetivamente aplicado. Ainda faltam a homologação operacional da conciliação integrada no Preview, a conferência do Excel pelo financeiro e a estabilidade do FITID em extratos reais sobrepostos da mesma conta. O responsável autorizou a evolução específica da Fase 10. As pendências da Fase 09 continuam registradas; validar suas regressões no contexto da Fase 10.1 antes de avançar para 10.2, sem declarar homologação que não ocorreu.
+O responsável confirmou as estruturas do banco até 0010 por diagnósticos de leitura e relatou a homologação das fases 06 e 07 e uma importação real na fase 08. Após avaliar positivamente o fluxo da Central da PR #44, autorizou o início da Fase 10.2. Permanecem pendentes a homologação operacional completa da conciliação integrada no Preview, a conferência do Excel pelo financeiro e a estabilidade do FITID em extratos reais sobrepostos da mesma conta.
 
 ### Fase 10 — Central de conciliação assistida
 
@@ -75,13 +75,15 @@ O objetivo aprovado é substituir a alternância entre abas durante a operação
 
 | Etapa | Escopo aprovado para desenvolvimento | Situação |
 | --- | --- | --- |
-| 10.1 | Tela piloto integrada, seleção manual da trading, filtro de elegibilidade, detalhes, distribuição e cálculos existentes | Implementada para revisão. Aprovação visual e operacional no Preview pendente |
-| 10.2 | Identificação determinística de pagadores e associações persistentes validadas | Planejada; padrões reais e identidade a validar |
+| 10.1 | Central integrada, filtro de trading, distribuição e conferência de baixas anteriores | PR #44 integrada. Avaliação operacional positiva do responsável e avanço autorizado |
+| 10.2 | Identificação da trading pelo CNPJ no Sicredi e pelos vínculos comerciais no GRL019 | Implementada para revisão. A 0011 introduz o cadastro fiscal e a 0012 cobre os formatos de TED e a revisão de vínculos em importações parciais. Homologação no Preview pendente |
 | 10.3 | Sugestões de correspondência exata e combinada, parciais e alternativas ambíguas | Planejada; depende da 10.2 homologada |
 
-Em `/grl019`, a aba **Conciliação** abre a fila de créditos pendentes ou parciais. Selecione um crédito para ver imediatamente os contratos elegíveis da cooperativa. A trading é um filtro opcional até a primeira seleção de contrato. Baixas manuais compatíveis aparecem em um aviso no painel e são conferidas antes da confirmação financeira. A tabela usa o contrato cliente como identificador principal, permite editar valores e PTAX por parcela e mostra os saldos projetados. O rodapé separa a utilização do crédito da quitação dos contratos. **Contratos** mantém a conciliação manual e **Extrato completo** mantém a administração bancária. A Central usa as RPCs da cadeia até 0010.
+Em `/grl019`, selecione um crédito pendente ou parcial na aba **Conciliação**. Se o CNPJ numérico do TED/PIX corresponder a uma única identidade comercial importada na cooperativa da conta, a Central preenche o filtro da trading e mostra os contratos elegíveis com vínculo comprovado. Nos demais casos, o operador confere o comprovante e usa o filtro pesquisável de trading. O aviso de baixa manual compatível continua disponível antes da confirmação financeira. A tabela prioriza contrato cliente, com edição das parcelas, PTAX e saldos projetados.
 
-Evidências com dados sintéticos em [1366×768](docs/evidencias/grl019-fase10-1/fluxo-direto-1366x768.png) e [1920×1080](docs/evidencias/grl019-fase10-1/fluxo-direto-1920x1080.png).
+O Maxicon é a fonte do cadastro comercial. A importação lê um par de contratos MX recíprocos com o mesmo código de cooperativa, confere as duas contrapartes e valida o CNPJ da expedição. Somente recebimentos compõem o cadastro financeiro. A identificação consulta o MEMO dos OFX já salvos e aceita `TED-REFERÊNCIA`, `TED REFERÊNCIA` e `RECEBIMENTO PIX-PIX_CRED` com documento e razão social. Uma expedição divergente coloca o vínculo em revisão mesmo se o recebimento estiver ausente na extração. Para preencher a base comercial após a atualização, importe um GRL019 completo com recebimentos e expedições. O filtro manual permanece disponível quando a identificação é inconclusiva.
+
+Evidências sintéticas da Central com filtro fiscal e com consulta manual. [Trading identificada](docs/evidencias/grl019-fase10-2/trading-identificada.png) · [Pagador ambíguo](docs/evidencias/grl019-fase10-2/pagador-ambiguo.png)
 
 Ver [PRD-06, seção 14](docs/PRD/PRD-06%20%E2%80%94%20Concilia%C3%A7%C3%A3o%20Banc%C3%A1ria%20GRL019%20%28V1%29.md#14-fase-10--central-de-conciliação-assistida) e [roadmap.md](roadmap.md). Nenhuma nova regra de PTAX automática está homologada: usar taxa negociada informada por parcela e manter o cálculo existente. Uma taxa implícita só poderá ser avaliada quando houver evidência independente do montante USD liquidado.
 

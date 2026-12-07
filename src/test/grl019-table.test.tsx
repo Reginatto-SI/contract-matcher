@@ -769,3 +769,29 @@ it("atualiza os quatro KPIs sobre a busca filtrada, inclusive quando a coluna da
   fireEvent.click(screen.getByRole("button", { name: "Remover filtro de Pesquisa global" }));
   expect(metrics()).toEqual(["2", "1", "1", "1"]);
 });
+
+it.each([58, 59])("extrai só a projeção comercial das expedições do layout de %i colunas", async (count) => {
+  const withCode = [...headers.slice(0, -1), "COD.EMPRESA"];
+  const layout = count === 59 ? [withCode[0], "CONTRATO CLIENTE", ...withCode.slice(1)] : withCode;
+  const row = (changes: Record<string, unknown>) => layout.map((column) => changes[column] ?? null);
+  const file = spreadsheet("projecao-sintetica.xlsx", layout, [
+    row({ CONTRATO: "00001", "TP FATURAMENTO": "RECEBIMENTO", "CONTRATO CLIENTE": "00190",
+      "CPF/CNPJ": "000.000.001-91", "CONTRATO VINCULADO": "00010", "VALOR NEGOCIAÇÃO": 100 }),
+    row({ CONTRATO: "00010", "TP FATURAMENTO": "EXPEDIÇÃO", "CONTRATO CLIENTE": "00001",
+      "COD.EMPRESA": "071", "COD.CLIFOR": { t: "n", v: 35, z: "000" },
+      "CPF/CNPJ": { t: "n", v: 456000177, z: "00000000000000" },
+      EMPRESA: "Cooperativa Sintética", "NOME/RAZÃO SOCIAL": "Trading Sintética",
+      "CONTRATO VINCULADO": "00001", "CLIFOR CONTR. VINCULADO": "001 - Agricultor Sintético",
+      "VALOR NEGOCIAÇÃO": 100 }),
+  ]);
+
+  const report = await readGrl019Report(file);
+  expect(report.contratos.map(({ contrato }) => contrato)).toEqual(["00001"]);
+  expect(report.contratos[0].cpfCnpj).toBe("000.000.001-91");
+  expect(report.expedicoes).toBe(1);
+  expect(report.commercialShipments).toEqual([{
+    CONTRATO: "00010", "TP FATURAMENTO": "EXPEDIÇÃO", "COD.EMPRESA": "071", "COD.CLIFOR": "035",
+    "CPF/CNPJ": "00000456000177", EMPRESA: "Cooperativa Sintética", "NOME/RAZÃO SOCIAL": "Trading Sintética",
+    "CONTRATO VINCULADO": "00001", "CLIFOR CONTR. VINCULADO": "001 - Agricultor Sintético",
+  }]);
+});
