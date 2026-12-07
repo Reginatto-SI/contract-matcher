@@ -299,6 +299,10 @@ npm run lint
 npm run test
 ```
 
+### Controle de migrations
+
+Consultar [docs/MIGRATIONS.md](docs/MIGRATIONS.md) para o checkpoint por ambiente, evidências de aplicação, diagnóstico e procedimento permanente. Não confundir a última migration versionada com a última verificada no banco real.
+
 ### Validação local da persistência GRL019
 
 Execute `node scripts/test-grl019-db.mjs` com Docker disponível. O script cria um PostgreSQL 17 descartável, sem rede, aplica as migrations e valida regras financeiras e permissões com dados sintéticos. O Drizzle mantém a declaração de tabelas em `drizzle/schema.ts`. Funções, privilégios e transições de dados ficam no SQL incremental. Os snapshots vazios de 0000 e 0001 são preservados como histórico. A cadeia versionada atual termina em 0012. Confira o journal e o estado aplicado no ambiente antes de qualquer migration nova. O snapshot 0008 mantém o schema da 0007, que inclui contas, importações e lançamentos OFX. A migration 0009 depende da cadeia até 0008 e da função `team-login` já compatível com sessões atestadas. Acrescenta os vínculos bancários, estende a RPC de confirmação e preserva as conciliações anteriores. A migration 0010 exige revisão explícita para novos recebimentos com baixas manuais compatíveis e fornece a leitura bancária da exportação. Aplique a cadeia até 0010 no backend isolado antes de testar o frontend da Fase 09. A 0005 amplia a RPC de confirmação e persiste datas e frações volumétricas nas alocações JSON existentes. A migration 0003 promove apenas contratos aprovados do relatório vigente na 0002. Registros legados sem chaves aprovadas exigem reimportação para entrar no cadastro operacional.
