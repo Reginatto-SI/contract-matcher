@@ -12,7 +12,7 @@ A pergunta que o sistema responde é:
 O cliente está embarcando a mercadoria no mesmo contrato cliente e na mesma nota fiscal que a cooperativa faturou?
 ```
 
-A aplicação funciona como uma “planilha avançada”: simples, local, determinística e explicável.
+O GRL053 funciona como uma “planilha avançada”, local e determinística. O GRL019 acrescenta conciliação assistida e persistência financeira e bancária, preservando simplicidade e rastreabilidade.
 
 ---
 
@@ -28,7 +28,7 @@ As três rotas têm acesso direto. Em produção, configure o servidor para entr
 
 Ambos os módulos processam arquivos no navegador. Ao sair com uma análise em andamento, a interface pede confirmação. Cancelar mantém a análise; confirmar descarta o estado de trabalho não salvo. A recarga ou o fechamento da aba usa a confirmação nativa quando há análise em andamento. O GRL053 não tem persistência; no GRL019, o cadastro, os extratos e o histórico confirmados são recuperados do Lovable Cloud.
 
-O GRL019 guarda no Lovable Cloud o cadastro consolidado de contratos por cooperativa, contas e lançamentos OFX normalizados, vínculos bancários, conciliações, estornos e preferências compartilhadas de colunas dos contratos (a visibilidade das colunas do extrato é local). A exportação Excel usa o histórico ativo confirmado e gera o arquivo no navegador, após validação de sessão e revisão. Use **Exportar Excel** após confirmar ou selecione as conciliações desejadas no **Histórico**. O arquivo contém resumo por agricultor, detalhamento por parcela com valores e volumes históricos e, quando a seleção inclui vínculos bancários, extrato conciliado. A conferência final do Excel pelo financeiro permanece pendente. [Excel demonstrativo com dados fictícios](docs/exemplos/GRL019-demonstrativo.xlsx) · [PRD-06](docs/PRD/PRD-06%20%E2%80%94%20Concilia%C3%A7%C3%A3o%20Banc%C3%A1ria%20GRL019%20%28V1%29.md)
+O GRL019 guarda no Lovable Cloud o cadastro consolidado de contratos por cooperativa, contas e lançamentos OFX normalizados, vínculos bancários, conciliações, estornos e preferências compartilhadas de colunas dos contratos (a visibilidade das colunas do extrato é local). A exportação Excel usa o histórico ativo confirmado e gera o arquivo no navegador, após validação de sessão e revisão. Use **Exportar Excel** após confirmar ou selecione as conciliações desejadas no **Histórico**. O arquivo contém resumo por agricultor, detalhamento por parcela com valores e volumes históricos e, quando a seleção inclui vínculos bancários, extrato conciliado. A conferência final do Excel pelo financeiro permanece pendente. [Excel demonstrativo histórico da Fase 4, com dados fictícios](docs/exemplos/GRL019-demonstrativo.xlsx) · [PRD-06](docs/PRD/PRD-06%20%E2%80%94%20Concilia%C3%A7%C3%A3o%20Banc%C3%A1ria%20GRL019%20%28V1%29.md)
 
 No GRL019, **Histórico** e **Importar GRL019** ficam no cabeçalho. Combine **Trading / Armazém vinculado**, **Agricultor / Razão social** e pesquisa global com as abas **Contratos**, **Período** e **Financeiro** em **Mais filtros**. A ação **Limpar filtros** mantém a seleção de contratos, a distribuição, o valor recebido e a PTAX.
 
