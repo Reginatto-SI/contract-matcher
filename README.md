@@ -32,7 +32,7 @@ O GRL019 guarda no Lovable Cloud o cadastro consolidado de contratos por coopera
 
 No GRL019, **Histórico** e **Importar GRL019** ficam no cabeçalho. Combine **Trading / Armazém vinculado**, **Agricultor / Razão social** e pesquisa global com as abas **Contratos**, **Período** e **Financeiro** em **Mais filtros**. A ação **Limpar filtros** mantém a seleção de contratos, a distribuição, o valor recebido e a PTAX.
 
-A Central e o GRL053 têm acesso direto. O GRL019 pede apenas a senha única da equipe, validada no servidor. O procedimento de rotação da Fase 3 revoga a geração anterior antes de um novo login. A Fase 06 depende da migration 0002, da versão de `team-login` compatível com sessões atestadas e da migrations incrementais 0003 e 0004. A implantação e a homologação no Lovable Cloud seguem pendentes.
+A Central e o GRL053 têm acesso direto. O GRL019 pede apenas a senha única da equipe, validada no servidor. O procedimento de rotação da Fase 3 revoga a geração anterior antes de um novo login. A Fase 06 depende da migration 0002, da versão de `team-login` compatível com sessões atestadas e das migrations incrementais 0003 e 0004. A aplicação de 0002 a 0004 e a homologação da Fase 06 no Lovable foram confirmadas pelo usuário.
 
 ### Evolução planejada do GRL019 (07/12/2026)
 
@@ -40,8 +40,8 @@ O [PRD-06, seção 13](docs/PRD/PRD-06%20%E2%80%94%20Concilia%C3%A7%C3%A3o%20Ban
 
 | Fase | Escopo |
 | --- | --- |
-| 06 | Implementada para revisão. Importação de 58 ou 59 colunas, contrato cliente textual, filtro por cooperativa e cadastro acumulado |
-| 07 | Planejada. Conciliação financeira/volumétrica (sacas de 60 kg, preço unitário na moeda do contrato), datas de recebimento e confirmação, histórico e Excel |
+| 06 | Homologação no Lovable reportada pelo usuário. Importação de 58 ou 59 colunas, contrato cliente textual, filtro por cooperativa e cadastro acumulado |
+| 07 | Implementada para revisão. Requer migrations 0005 e 0006 e homologação no Preview. Conciliação financeira/volumétrica (sacas de 60 kg, preço unitário na moeda do contrato), datas de recebimento e confirmação, histórico e Excel |
 | 08 | Planejada. Importação OFX, contas por cooperativa, lançamentos normalizados e prevenção de duplicidades |
 | 09 | Planejada. Conciliação humana assistida por extrato, distribuição, estornos e exportação integrada |
 
@@ -50,6 +50,10 @@ No GRL019, a coluna **Cooperativa** vem de EMPRESA. O filtro pesquisável fica e
 Uma importação atualiza os contratos válidos da extração e mantém os das demais cooperativas. Na cooperativa presente no arquivo, contratos ausentes ou conflitantes continuam consultáveis com o saldo registrado e ficam bloqueados para novas confirmações até uma reimportação válida. Pendências como duplicidade e trading ausente permanecem consultáveis com origem e motivo até uma reimportação válida da mesma identidade. A conciliação continua limitada a uma cooperativa e uma trading por recebimento.
 
 ---
+
+Na Fase 07, informe a **data do recebimento bancário** antes de confirmar. A data inicial é a data civil em Cuiabá. A confirmação e o estorno usam o relógio do servidor. As datas do ERP aparecem separadamente no detalhe e no Excel.
+
+O GRL019 calcula o volume financeiro equivalente com o peso contratado, o preço por saca de 60 kg e o valor conciliado na moeda do contrato. O detalhe e a distribuição mostram o volume e sinalizam bases inválidas ou divergentes. O histórico e o Excel conservam o volume e o saldo registrados na confirmação. Se uma parcela ativa estiver sem volume conhecido ou tiver sido calculada com peso ou preço diferente do cadastro atual, o saldo volumétrico consolidado fica indisponível para revisão. O saldo financeiro continua seguindo as regras existentes.
 
 ## 2. Fluxo da Aplicação — GRL053
 
@@ -261,4 +265,4 @@ npm run test
 
 ### Validação local da persistência GRL019
 
-Execute `node scripts/test-grl019-db.mjs` com Docker disponível. O script cria um PostgreSQL 17 descartável, sem rede, aplica as migrations e valida regras financeiras e permissões com dados sintéticos. O Drizzle mantém a declaração de tabelas em `drizzle/schema.ts`. Funções, privilégios e transições de dados ficam no SQL incremental. Os snapshots vazios de 0000 e 0001 são preservados como histórico. O snapshot 0004 representa o esquema consolidado com a tabela de pendências. A migration 0003 promove apenas contratos aprovados do relatório vigente na 0002. Registros legados sem chaves aprovadas exigem reimportação para entrar no cadastro operacional.
+Execute `node scripts/test-grl019-db.mjs` com Docker disponível. O script cria um PostgreSQL 17 descartável, sem rede, aplica as migrations e valida regras financeiras e permissões com dados sintéticos. O Drizzle mantém a declaração de tabelas em `drizzle/schema.ts`. Funções, privilégios e transições de dados ficam no SQL incremental. Os snapshots vazios de 0000 e 0001 são preservados como histórico. O snapshot 0005 conserva o schema consolidado com a tabela de pendências. A 0005 amplia a RPC de confirmação e persiste datas e frações volumétricas nas alocações JSON existentes. A migration 0003 promove apenas contratos aprovados do relatório vigente na 0002. Registros legados sem chaves aprovadas exigem reimportação para entrar no cadastro operacional.

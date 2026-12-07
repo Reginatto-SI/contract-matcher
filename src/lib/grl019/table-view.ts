@@ -2,6 +2,7 @@ import { formatBalance, formatCents, formatPtax, PTAX_SCALE, USD_UNITS_PER_CENT 
 import { toCents } from "./parse";
 import type { Candidato } from "./reconcile";
 import type { ContractAccount, DraftAllocation, selectionIssue } from "./session";
+import { displayCivil, volumeNumber, type ContractTerms, type volumeSummary } from "./volume";
 import type { ReportColumn } from "./report";
 
 export interface SessionCandidate extends Candidato {
@@ -10,12 +11,17 @@ export interface SessionCandidate extends Candidato {
   draft?: DraftAllocation;
   ptaxMicros: number | null;
   selectionIssue: ReturnType<typeof selectionIssue>;
+  volume?: ReturnType<typeof volumeSummary>;
+  terms?: ContractTerms;
+  lastReceipt?: string | null;
+  lastConfirmation?: string | null;
 }
 
 type SystemColumn = {
   id: string;
   label: string;
   monetary?: boolean;
+  display?: (value: string | number | null, row: SessionCandidate) => string;
   value: (row: SessionCandidate) => string | number | null;
 };
 
@@ -24,6 +30,12 @@ export type ColumnPreference = { id: string; visible: boolean; pinned: boolean }
 export type ColumnSort = { id: string; direction: "asc" | "desc" };
 
 export const allocationColumnIds = ["system:allocation", "system:ptax", "system:balance"] as const;
+
+const volumeColumn = (id: string, label: string, field: "contracted" | "settled" | "balance", unit: "t" | "sc"): SystemColumn => ({
+  id, label, value: (row) => volumeNumber(row.volume?.[field], unit),
+  display: (value) => typeof value === "number"
+    ? value.toLocaleString("pt-BR", { minimumFractionDigits: 3, maximumFractionDigits: 3 }) : "—",
+});
 
 export const systemColumns: SystemColumn[] = [
   { id: "system:status", label: "SITUAÇÃO DA ANÁLISE", value: (row) => {
@@ -39,6 +51,17 @@ export const systemColumns: SystemColumn[] = [
     if (row.account.paid > 0 && !row.exato) return "Parcial no módulo";
     return row.exato ? "Valor exato" : row.alertas.length ? "Revisar" : "Candidato";
   } },
+  { id: "system:issued-on", label: "DATA DO CONTRATO", value: (row) => row.terms?.issuedOn ?? null,
+    display: (value) => displayCivil(value as string | null) },
+  { id: "system:last-receipt", label: "ÚLTIMO RECEBIMENTO CONCILIADO", value: (row) => row.lastReceipt ?? null,
+    display: (value) => displayCivil(value as string | null) },
+  { id: "system:last-confirmation", label: "ÚLTIMA CONCILIAÇÃO", value: (row) => row.lastConfirmation ?? null,
+    display: (value) => value ? new Date(value).toLocaleString("pt-BR", { timeZone: "America/Cuiaba" }) : "—" },
+  volumeColumn("system:contracted-t", "VOLUME CONTRATADO (t)", "contracted", "t"),
+  volumeColumn("system:settled-t", "VOLUME CONCILIADO (t)", "settled", "t"),
+  volumeColumn("system:volume-balance", "SALDO VOLUMÉTRICO (t)", "balance", "t"),
+  volumeColumn("system:settled-sacks", "VOLUME CONCILIADO (sc)", "settled", "sc"),
+  volumeColumn("system:balance-sacks", "SALDO VOLUMÉTRICO (sc)", "balance", "sc"),
   { id: "system:converted", label: "SALDO DISPONÍVEL EM BRL", monetary: true, value: (row) => row.comparavelCents },
   { id: "system:difference", label: "DIFERENÇA", monetary: true, value: (row) => row.diferencaCents },
   { id: "system:allocation", label: "VALOR A CONCILIAR", monetary: true, value: (row) => row.draft?.cents ?? null },
@@ -49,7 +72,8 @@ export const systemColumns: SystemColumn[] = [
 
 const originalId = (label: string) => `original:${JSON.stringify([label, 0])}`;
 const defaultIds = [
-  "system:status", originalId("CONTRATO"), originalId("CONTRATO CLIENTE"), originalId("EMPRESA"), originalId("NOME/RAZÃO SOCIAL"), ...allocationColumnIds,
+  "system:status", originalId("CONTRATO"), originalId("CONTRATO CLIENTE"), originalId("EMPRESA"), originalId("NOME/RAZÃO SOCIAL"),
+  "system:issued-on", "system:last-receipt", "system:volume-balance", ...allocationColumnIds,
   ...["CLIFOR CONTR. VINCULADO", "CONTRATO VINCULADO", "MOEDA", "VALOR NEGOCIAÇÃO"].map(originalId),
   "system:converted", "system:difference",
 ];
@@ -161,6 +185,7 @@ export function cellText(row: SessionCandidate, column: ViewColumn): string {
     return formatBalance(row.account.balance, row.contrato.moeda);
   }
   const value = column.value(row);
+  if (column.display) return column.display(value, row);
   return column.monetary ? formatCents(value as number | null) : String(value ?? "");
 }
 

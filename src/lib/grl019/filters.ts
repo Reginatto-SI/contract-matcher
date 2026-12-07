@@ -39,12 +39,17 @@ export interface FilterOption {
 const collator = new Intl.Collator("pt-BR", { numeric: true, sensitivity: "base" });
 const exact = (text: string) => text.normalize("NFC").trim().replace(/\s+/g, " ").toUpperCase();
 
+const ledgerDateFields = [
+  { id: "system:last-receipt", key: "lastReceipt", label: "Último recebimento conciliado" },
+  { id: "system:last-confirmation", key: "lastConfirmation", label: "Última conciliação" },
+].map((column) => ({ ...column, date: true, date1904: false }));
+
 export function makeFilterCatalog(report: Grl019Report | null) {
   const byLabel = new Map(report?.columns.map((column) => [exact(column.label), column]));
   const companyCode = byLabel.get("COD.EMPRESA");
   const valueColumn = byLabel.get("VALOR NEGOCIAÇÃO");
   const currencies = new Set<Moeda>();
-  const dates = report?.columns.filter(({ date }) => date) ?? [];
+  const dates = report ? [...report.columns.filter(({ date }) => date), ...ledgerDateFields] : [];
   const fields: FilterField[] = ["trading", "farmer", ...advancedFields.map(([field]) => field)];
   const unique = new Map(fields.map((field) => [field, new Map<string, FilterOption>()]));
   const farmers = new Map<Grl019Contrato, string>();
@@ -112,7 +117,8 @@ export function filterAmount(value: string) {
   return amount === null ? null : negative ? -amount : amount;
 }
 
-export function makeAdvancedPredicate(filters: AdvancedFilters, catalog: ReturnType<typeof makeFilterCatalog>) {
+export function makeAdvancedPredicate(filters: AdvancedFilters, catalog: ReturnType<typeof makeFilterCatalog>,
+  ledgerDate?: (row: Grl019Contrato, field: string) => string | null | undefined) {
   const choices = advancedFields.flatMap(([field]) => filters.choices[field]?.length
     ? [{ field, selected: new Set(filters.choices[field]) }] : []);
   const contractText = normalizeSearch(filters.contract);
@@ -135,7 +141,10 @@ export function makeAdvancedPredicate(filters: AdvancedFilters, catalog: ReturnT
     if (contractText && !normalizeSearch(row.contrato).includes(contractText)) return false;
     if (clientContract && !normalizeSearch(row.contratoCliente ?? "").includes(clientContract)) return false;
     if (choices.some(({ field, selected }) => !selected.has(selectedValue(row, field)))) return false;
-    if (date && (from || to) && !filterDate(row.original[date.key], date, from, to)) return false;
+    if (date && (from || to)) {
+      const value = date.id.startsWith("system:") ? ledgerDate?.(row, date.key) : row.original[date.key];
+      if (!filterDate(value, date, from, to)) return false;
+    }
     if (!catalog.valueColumn || (min === null && max === null)) return true;
     // AJ continua na moeda original e preserva a precisão do campo de origem.
     const raw = row.original[catalog.valueColumn.key];

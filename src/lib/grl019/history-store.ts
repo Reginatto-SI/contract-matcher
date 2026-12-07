@@ -9,6 +9,7 @@ import { sanitizePreferences, type ColumnPreference } from "./table-view";
 
 const serverMessages: Record<string, string> = {
   grl019_catalog_upgrade: "O GRL019 precisa da migration 0004 para preservar referências comerciais e pendências.",
+  grl019_invalid_received_date: "Informe uma data válida de recebimento bancário.",
   grl019_forbidden: "Sessão da equipe expirada. Entre novamente com a senha.",
   grl019_insufficient_balance: "O saldo de um dos contratos mudou e não comporta este valor. Atualize a página e revise.",
   grl019_total_mismatch: "A distribuição não corresponde ao valor recebido.",
@@ -140,10 +141,10 @@ export async function verifyExportRevision(revision: string) {
 
 type Confirmed = Pick<Reconciliation, "confirmedAt" | "allocations" | "reversedAt"> & { revision: string };
 
-export async function confirmOnServer(payment: Omit<Reconciliation, "confirmedAt">, importId: string, revision: string) {
+export async function confirmOnServer(payment: Omit<Reconciliation, "confirmedAt">, importId: string, revision: string, receivedOn: string) {
   const previous = cached;
   const { data, error } = await supabase.rpc("grl019_confirmar", {
-    p_id: payment.id, p_received_cents: payment.receivedCents, p_import_id: importId, p_revision: revision,
+    p_id: payment.id, p_received_cents: payment.receivedCents, p_import_id: importId, p_revision: revision, p_received_on: receivedOn,
     p_allocations: payment.allocations.map(({ contract, brlCents, units, ptaxMicros }) => ({ key: contract.key, brlCents, units, ptaxMicros })),
   });
   if (error) throw error;

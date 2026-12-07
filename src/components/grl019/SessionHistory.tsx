@@ -1,3 +1,4 @@
+import { contractedKg, displayCivil, displayVolume, recordedBalance, volumeNote } from "@/lib/grl019/volume";
 import { useState } from "react";
 import { Download, History, Undo2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -9,7 +10,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { exactUsd, formatCents, formatPtax } from "@/lib/grl019/money";
+import { exactUsd, formatBalance, formatCents, formatPtax } from "@/lib/grl019/money";
 import type { Reconciliation } from "@/lib/grl019/session";
 
 interface Props {
@@ -57,7 +58,7 @@ export function SessionHistory({ history, onUndo, onExport, exporting, disabled 
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   {!payment.reversedAt && <Checkbox checked={selection.has(payment.id)} disabled={actionsDisabled}
-                    aria-label={`Selecionar conciliação de ${formatCents(payment.receivedCents)} em ${new Date(payment.confirmedAt).toLocaleString("pt-BR")}`}
+                    aria-label={`Selecionar conciliação de ${formatCents(payment.receivedCents)} em ${new Date(payment.confirmedAt).toLocaleString("pt-BR", { timeZone: "America/Cuiaba" })}`}
                     onCheckedChange={(checked) => setSelection((current) => {
                       const next = new Set(current);
                       if (checked === true) next.add(payment.id);
@@ -67,12 +68,12 @@ export function SessionHistory({ history, onUndo, onExport, exporting, disabled 
                   <div>
                     <p className="font-semibold">{formatCents(payment.receivedCents)}</p>
                     <time className="text-xs text-muted-foreground" dateTime={payment.confirmedAt}>
-                      {new Date(payment.confirmedAt).toLocaleString("pt-BR")}
+                      {new Date(payment.confirmedAt).toLocaleString("pt-BR", { timeZone: "America/Cuiaba" })}
                     </time>
                   </div>
                 </div>
                 {payment.reversedAt ? (
-                  <Badge variant="outline">Estornada em {new Date(payment.reversedAt).toLocaleString("pt-BR")}</Badge>
+                  <Badge variant="outline">Estornada em {new Date(payment.reversedAt).toLocaleString("pt-BR", { timeZone: "America/Cuiaba" })}</Badge>
                 ) : (
                   <div className="flex flex-wrap gap-2">
                     <Button variant="outline" size="sm" disabled={actionsDisabled} onClick={() => void onExport([payment.id])}>
@@ -89,6 +90,18 @@ export function SessionHistory({ history, onUndo, onExport, exporting, disabled 
                   <li key={item.contract.key} className="flex flex-wrap justify-between gap-x-3 gap-y-1 py-2 text-sm">
                     <span>Contrato {item.contract.contract} · {item.contract.company}{item.contract.clientContract && ` · Contrato cliente ${item.contract.clientContract}`}</span>
                     <span className="tabular-nums">
+                      {item.receivedOn ? `Recebimento ${displayCivil(item.receivedOn)} · ` : "Recebimento sem data registrada · "}
+                      {item.terms?.product && `${item.terms.product} · `}
+                      {item.terms?.sackPrice && `${item.terms.sackPrice.replace(".", ",")} ${item.contract.currency}/sc · `}
+                      {item.terms?.issuedOn && `Contrato ${displayCivil(item.terms.issuedOn)} · `}
+                      {item.terms?.dueOn && `Vence ${displayCivil(item.terms.dueOn)} · `}
+                      {item.terms?.erpPaidOn && `ERP ${displayCivil(item.terms.erpPaidOn)} · `}
+                      {item.terms?.weightKg && `Contratado ${displayVolume(contractedKg(item.terms))} · `}
+                      {item.volume?.kg ? `${displayVolume(item.volume.kg)} conciliadas · ` : "Volume indisponível · "}
+                      {item.volume && `Saldo volumétrico na confirmação ${displayVolume(recordedBalance(item.volume))} · `}
+                      {volumeNote(item.volume) && `${volumeNote(item.volume)} · `}
+                      {item.financialBalanceUnits !== undefined &&
+                        `Saldo financeiro na confirmação ${formatBalance(item.financialBalanceUnits, item.contract.currency)} · `}
                       {formatCents(item.brlCents)}
                       {item.ptaxMicros !== null && ` · ${exactUsd(item.units)} · PTAX ${formatPtax(item.ptaxMicros)}`}
                     </span>

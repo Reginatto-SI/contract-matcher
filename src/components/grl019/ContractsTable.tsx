@@ -6,6 +6,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Input } from "@/components/ui/input";
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { displayCivil, displayVolume, volumeMessages } from "@/lib/grl019/volume";
 import { cn } from "@/lib/utils";
 import { grl019ColumnTitle } from "@/lib/grl019/filters";
 import { exactUsd, formatBalance, formatPtax, normalizeAmountText, normalizePtaxText } from "@/lib/grl019/money";
@@ -149,6 +150,7 @@ export function ContractsTable({
                     const text = cellText(row, column);
                     const issue = block ?? row.alertas.join(" · ");
                     const tooltip = column.id === "system:status" && issue ? issue
+                      : column.id === "system:volume-balance" && row.volume?.issue ? volumeMessages[row.volume.issue]
                       : column.id === "system:balance" && row.account.balance !== null && row.contrato.moeda === "USD"
                         ? exactUsd(row.account.balance) : text || undefined;
                     const editPtax = column.id === "system:ptax" && row.contrato.moeda === "USD" && !row.account.issue;
@@ -205,6 +207,11 @@ export function ContractsTable({
                               </span>}
                           </>
                         )}
+                        {column.id === "system:allocation" && row.draft && !row.draft.issue && row.volume &&
+                          <span className="block text-xs text-muted-foreground" title={row.volume.issue ? volumeMessages[row.volume.issue] : undefined}>
+                            {row.volume.draft ? `${displayVolume(row.volume.draft)} previstas${row.volume.adjusted ? " (ajuste de arredondamento)" : ""}`
+                              : "Volume indisponível"}
+                          </span>}
                       </TableCell>
                     );
                   })}
@@ -234,6 +241,24 @@ export function ContractsTable({
                 <dd className="text-muted-foreground">Referência anterior. A extração mais recente veio sem a coluna Contrato cliente.</dd>}
             </div>
             <div><dt className="font-medium">Contrato vinculado</dt><dd>{detailRow.contrato.contratoVinculado || "—"}</dd></div>
+            {detailRow.terms && <>
+              <div><dt className="font-medium">Produto</dt><dd>{detailRow.terms.product || "—"}</dd></div>
+              <div><dt className="font-medium">Preço por saca ({detailRow.contrato.moeda ?? "moeda do contrato"})</dt>
+                <dd>{detailRow.terms.sackPrice?.replace(".", ",") ?? "—"}</dd></div>
+              <div><dt className="font-medium">Datas do ERP</dt>
+                <dd>Contrato {displayCivil(detailRow.terms.issuedOn)} · vencimento {displayCivil(detailRow.terms.dueOn)}</dd>
+                <dd>Pagamento {displayCivil(detailRow.terms.erpPaidOn)}</dd></div>
+              <div><dt className="font-medium">Último recebimento conciliado</dt><dd>{displayCivil(detailRow.lastReceipt)}</dd></div>
+              <div><dt className="font-medium">Última conciliação</dt><dd>{detailRow.lastConfirmation ? formattedDate(detailRow.lastConfirmation) : "—"}</dd></div>
+            </>}
+            {detailRow.volume && <>
+              <div><dt className="font-medium">Volume contratado</dt><dd>{displayVolume(detailRow.volume.contracted)}</dd></div>
+              <div><dt className="font-medium">Volume financeiro conciliado</dt>
+                <dd>{displayVolume(detailRow.volume.settled)} · {displayVolume(detailRow.volume.settled, "sc")}</dd></div>
+              <div><dt className="font-medium">Saldo volumétrico</dt>
+                <dd>{displayVolume(detailRow.volume.balance)} · {displayVolume(detailRow.volume.balance, "sc")}</dd>
+                {detailRow.volume.issue && <dd className="text-muted-foreground">{volumeMessages[detailRow.volume.issue]}</dd>}</div>
+            </>}
             {detailRow.account.balance !== null && detailRow.contrato.moeda &&
               <div><dt className="font-medium">Saldo registrado</dt><dd>{formatBalance(detailRow.account.balance, detailRow.contrato.moeda)}</dd></div>}
             {detailRow.contrato.pendencia && <>

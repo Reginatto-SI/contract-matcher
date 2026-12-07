@@ -30,6 +30,7 @@ import {
   allocationColumnIds, cellText, mergePreferences, normalizeSearch, originalSearchText, preferenceKey, readPreferences, sortCandidates, systemColumns,
   type ColumnPreference, type ColumnSort, type SessionCandidate,
 } from "@/lib/grl019/table-view";
+import { civilDate, civilInCuiaba, indexActiveParcels, makeContractTerms, todayCuiaba, volumeSummary } from "@/lib/grl019/volume";
 import { cn } from "@/lib/utils";
 
 const initialColumns: ReportColumn[] = [...GRL019_LAYOUT.requiredColumns, "CONTRATO CLIENTE"].map((label) => ({
@@ -64,6 +65,8 @@ export default function Grl019() {
   const [importOpen, setImportOpen] = useState(false);
   const [trading, setTrading] = useState<string[]>([]);
   const [farmers, setFarmers] = useState<string[]>([]);
+  const [receivedOn, setReceivedOn] = useState(todayCuiaba);
+  const validReceivedOn = civilDate(receivedOn) === receivedOn;
   const [reference, setReference] = useState("");
   const [ptaxText, setPtaxText] = useState("");
   const [search, setSearch] = useState("");
@@ -138,7 +141,6 @@ export default function Grl019() {
     .map(({ id, pinned }) => ({ column: columnById.get(id)!, pinned }));
 
   const catalog = useMemo(() => makeFilterCatalog(report), [report]);
-  const matchesAdvanced = useMemo(() => makeAdvancedPredicate(advanced, catalog), [advanced, catalog]);
   useEffect(() => {
     setTrading((current) => availableOptions(current, catalog.options.trading));
     setFarmers((current) => availableOptions(current, catalog.options.farmer));
@@ -211,6 +213,25 @@ export default function Grl019() {
     },
   }) : [], [report, rates, referenciaCents, accounts, context]);
   const rowIds = useMemo(() => new Map(report?.contratos.map((contract, index) => [contract, index])), [report]);
+  const activeParcels = useMemo(() => indexActiveParcels(history), [history]);
+  const volumeByRow = useMemo(() => {
+    const termsFor = makeContractTerms(report?.columns ?? []);
+    return new Map(report?.contratos.map((row, index) => {
+      const key = storedImport?.keys?.[index];
+      const verified = !!key && !row.pendencia && accounts.get(row)?.snapshot?.key === key;
+      const active = verified && key ? activeParcels.get(key) : undefined;
+      const terms = termsFor(row);
+      const volume = volumeSummary(terms, row.valorNegociacaoCents, row.moeda, verified ? active?.allocations ?? [] : null);
+      return [row, { terms, active, volume, verified }] as const;
+    }));
+  }, [report, accounts, activeParcels, storedImport]);
+  const matchesAdvanced = useMemo(() => makeAdvancedPredicate(advanced, catalog, (row, field) => {
+    const key = accounts.get(row)?.snapshot?.key;
+    const active = key && activeParcels.get(key);
+    if (!active) return null;
+    if (field === "lastReceipt") return active.lastReceipt;
+    return active.lastConfirmation ? civilInCuiaba(new Date(active.lastConfirmation)) : null;
+  }), [advanced, catalog, accounts, activeParcels]);
   const onlySelected = showSelected && selected.size > 0;
   const candidates = useMemo(() => {
     if (!report) return [];
@@ -227,9 +248,15 @@ export default function Grl019() {
         (selectedFarmers.size > 0 && !selectedFarmers.has(catalog.farmers.get(contract))) ||
         !matchesAdvanced(contract)
       )) return [];
+      const account = accounts.get(contract)!;
+      const { active, terms, volume, verified } = volumeByRow.get(contract)!;
+      const draftUnits = draft?.balanceAfter != null && account.balance != null ? account.balance - draft.balanceAfter : null;
       const row: SessionCandidate = {
-        ...candidate, rowId: rowIds.get(contract)!, account: accounts.get(contract)!, draft,
-        ptaxMicros: rates.get(contract) ?? null, selectionIssue: selectionIssue(contract, accounts.get(contract), context),
+        terms, lastReceipt: active?.lastReceipt, lastConfirmation: active?.lastConfirmation,
+        volume: draftUnits === null ? volume
+          : volumeSummary(terms, contract.valorNegociacaoCents, contract.moeda, verified ? active?.allocations ?? [] : null, draftUnits),
+        ...candidate, rowId: rowIds.get(contract)!, account, draft,
+        ptaxMicros: rates.get(contract) ?? null, selectionIssue: selectionIssue(contract, account, context),
       };
       if (onlySelected || !query || matchesContract(contract) || originalSearch(contract).includes(query)) return [row];
       return systemColumns.some((column) => {
@@ -237,7 +264,7 @@ export default function Grl019() {
         return value !== "—" && normalizeSearch(value).includes(query);
       }) ? [row] : [];
     });
-  }, [report, allCandidates, matchesAdvanced, search, originalSearch, trading, farmers, catalog, accounts, distribution.drafts, rates, rowIds, onlySelected, context]);
+  }, [report, allCandidates, matchesAdvanced, search, originalSearch, trading, farmers, catalog, accounts, distribution.drafts, rates, rowIds, onlySelected, context, volumeByRow]);
 
   const sorted = useMemo(() => sort ? sortCandidates(candidates, columnById.get(sort.id), sort.direction) : candidates,
     [candidates, columnById, sort]);
@@ -287,17 +314,17 @@ export default function Grl019() {
   }
 
   async function confirmReconciliation() {
-    if (!distribution.canConfirm || confirming.current || exportingRef.current || cloud !== "ready" || referenciaCents === null ||
+    if (!distribution.canConfirm || !validReceivedOn || confirming.current || exportingRef.current || cloud !== "ready" || referenciaCents === null ||
       revision === null || !storedImport?.keys) return;
     confirming.current = true;
     setSaving(true);
     // Nova tentativa do mesmo pagamento reutiliza a id: o servidor não grava duas vezes.
-    const signature = JSON.stringify([storedImport.id, revision, referenciaCents, distribution.allocations]);
+    const signature = JSON.stringify([storedImport.id, revision, referenciaCents, receivedOn, distribution.allocations]);
     if (pendingPayment.current?.signature !== signature) pendingPayment.current = { signature, id: crypto.randomUUID() };
     const draft = { id: pendingPayment.current.id, receivedCents: referenciaCents, allocations: distribution.allocations };
     let confirmed: Awaited<ReturnType<typeof confirmOnServer>>;
     try {
-      confirmed = await confirmOnServer(draft, storedImport.id, revision);
+      confirmed = await confirmOnServer(draft, storedImport.id, revision, receivedOn);
     } catch (error) {
       if (cloudNeedsReload(error)) setCloud("error");
       toast({ title: "Conciliação não confirmada", description: cloudErrorMessage(error), variant: "destructive" });
@@ -314,6 +341,7 @@ export default function Grl019() {
     setRevision(nextRevision);
     clearSelection();
     setReference("");
+    setReceivedOn(todayCuiaba());
     setPtaxText("");
     setPtaxOverrides(new Map());
     referenceInput.current?.focus();
@@ -527,6 +555,11 @@ export default function Grl019() {
                   {invalidReceived && <p id="grl019-reference-error" className="text-xs text-destructive">Informe um valor positivo com até duas casas decimais.</p>}
                 </div>
                 <div className="min-w-0 space-y-1.5">
+                  <Label htmlFor="grl019-received-on">Recebimento bancário</Label>
+                  <Input id="grl019-received-on" type="date" value={receivedOn} disabled={!report || saving}
+                    aria-invalid={!validReceivedOn} required onChange={(event) => setReceivedOn(event.target.value)} />
+                </div>
+                <div className="min-w-0 space-y-1.5">
                   <Label htmlFor="grl019-ptax">PTAX negociada (USD)</Label>
                   <Input id="grl019-ptax" inputMode="decimal" placeholder="0,0000" value={ptaxText} disabled={!report}
                     aria-invalid={invalidPtax} aria-describedby={invalidPtax ? "grl019-ptax-error" : undefined}
@@ -585,7 +618,7 @@ export default function Grl019() {
       </main>
       {selected.size > 0 && <ReconciliationBar count={selected.size} received={referenciaCents}
         payer={context?.payer ?? null} assigned={distribution.assignedCents} difference={distribution.differenceCents} issue={distribution.issue}
-        canConfirm={distribution.canConfirm && cloud === "ready" && !exporting} busy={saving} onlySelected={onlySelected}
+        canConfirm={distribution.canConfirm && validReceivedOn && cloud === "ready" && !exporting} busy={saving} onlySelected={onlySelected}
         onToggleSelected={() => { setShowSelected(!onlySelected); setPage(0); }}
         onClear={clearSelection} onConfirm={confirmReconciliation} />}
     </div>
