@@ -11,7 +11,7 @@ import {
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { exactUsd, formatBalance, formatCents, formatPtax } from "@/lib/grl019/money";
-import type { Reconciliation } from "@/lib/grl019/session";
+import { reconciliationOrigin, type Reconciliation } from "@/lib/grl019/session";
 
 interface Props {
   history: Reconciliation[];
@@ -38,7 +38,7 @@ export function SessionHistory({ history, onUndo, onExport, exporting, disabled 
       <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] max-w-2xl overflow-y-auto rounded-xl">
         <DialogHeader>
           <DialogTitle>Histórico de conciliações</DialogTitle>
-          <DialogDescription>Conciliações salvas para a equipe. O estorno preserva o registro original e restitui o saldo dos contratos.</DialogDescription>
+          <DialogDescription>Conciliações salvas para a equipe. O estorno preserva o registro original e restitui o saldo dos contratos e do crédito vinculado.</DialogDescription>
         </DialogHeader>
         {active.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
@@ -85,6 +85,14 @@ export function SessionHistory({ history, onUndo, onExport, exporting, disabled 
                   </div>
                 )}
               </div>
+              <p className="mt-2 break-words text-xs text-muted-foreground">
+                {reconciliationOrigin(payment)}{payment.bankLink && <>
+                  {payment.bankLink.origin === "manual" && " · Vinculada ao extrato"}
+                  {" · "}{payment.bankLink.bank.account} · {displayCivil(payment.bankLink.bank.postedOn)}
+                  {" · FITID "}{payment.bankLink.bank.fitid}
+                  {payment.bankLink.bank.reference && ` · Ref. ${payment.bankLink.bank.reference}`}
+                </>}
+              </p>
               <ul className="mt-2 divide-y border-t">
                 {payment.allocations.map((item) => (
                   <li key={item.contract.key} className="flex flex-wrap justify-between gap-x-3 gap-y-1 py-2 text-sm">
@@ -116,7 +124,7 @@ export function SessionHistory({ history, onUndo, onExport, exporting, disabled 
             <AlertDialogHeader>
               <AlertDialogTitle>Estornar conciliação?</AlertDialogTitle>
               <AlertDialogDescription>
-                A conciliação de {formatCents(undo?.receivedCents ?? null)} ficará marcada como estornada no histórico e as parcelas voltarão ao saldo dos contratos. Esta ação não pode ser desfeita.
+                A conciliação de {formatCents(undo?.receivedCents ?? null)} ficará marcada como estornada no histórico e as parcelas voltarão ao saldo dos contratos. {undo?.bankLink && " O valor também voltará ao saldo do crédito bancário."} Esta ação não pode ser desfeita.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

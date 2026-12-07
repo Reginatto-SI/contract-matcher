@@ -1,5 +1,6 @@
 import { supabase } from "@/integrations/supabase/client";
 import type { Json } from "@/integrations/supabase/types";
+import { snapshotCompanyScope, type BankReference, type Reconciliation } from "./session";
 import type { OfxStatement } from "./ofx";
 
 export type AssociationReview = "ambiguous" | "changed" | "unverified";
@@ -24,20 +25,51 @@ interface BankContext {
   matches: (string | null)[];
 }
 
-export interface BankEntry {
+export const bankSituations = {
+  pending: "Pendente",
+  partial: "Parcialmente conciliado",
+  reconciled: "Conciliado",
+  nonGrain: "Fora de grãos",
+  review: "Em revisão",
+  debit: "Débito",
+} as const;
+
+export interface BankExportEntry {
+  status: keyof typeof bankSituations;
+  availableCents: number | null;
+  blockedCents: number | null;
+  reason: string | null;
+}
+
+export type BankExportStates = Record<string, BankExportEntry | undefined>;
+
+export interface BankEntry extends BankReference {
   id: string;
-  company: string;
-  account: string;
-  postedOn: string;
-  memo: string;
-  reference: string | null;
-  fitid: string;
   startOn: string;
   endOn: string;
   importedAt: string;
-  cents: number;
   review: "conflict" | "unstable" | null;
+  associationReview: AssociationReview | null;
   nonGrain: boolean;
+  usedCents: number;
+  availableCents: number;
+  status: keyof typeof bankSituations;
+}
+
+export function bankCompanyLabel({ company, scope }: Pick<BankReference, "company" | "scope">) {
+  return scope.startsWith("code:") ? `${company} · cód. ${scope.slice(5)}` : `${company} · vínculo por nome`;
+}
+
+export function canUseBankCredit(row: BankEntry) {
+  return (row.status === "pending" || row.status === "partial") && row.availableCents > 0;
+}
+
+export function manualBankCandidates(row: BankEntry, history: readonly Reconciliation[]) {
+  if (!canUseBankCredit(row)) return [];
+  return history.filter((payment) => !payment.reversedAt && !payment.bankLink
+    && payment.receivedCents > 0 && payment.receivedCents <= row.availableCents && payment.allocations.length > 0
+    && payment.allocations.every(({ contract, receivedOn }) =>
+      snapshotCompanyScope(contract) === row.scope && (receivedOn == null || receivedOn === row.postedOn)));
 }
 
 export async function bankContext(accounts: string[] = []) {
@@ -67,6 +99,7 @@ export function bankError(error: unknown) {
   const message = typeof error === "object" && error && "message" in error ? error.message : "";
   switch (message) {
     case "grl019_forbidden": return "Sessão da equipe expirada. Entre novamente para acessar o extrato.";
+    case "grl019_ofx_unavailable": return "O lançamento não está disponível para esta operação. Atualize o extrato.";
     case "grl019_ofx_company": return "Selecione uma cooperativa válida do cadastro GRL019 para cada nova conta.";
     case "grl019_ofx_company_code": return "Novos vínculos exigem uma cooperativa aprovada com COD.EMPRESA no GRL019.";
     case "grl019_ofx_association_review": return "A identidade da cooperativa mudou ou ficou ambígua. Reabra a importação para consultar o vínculo histórico.";

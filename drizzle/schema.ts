@@ -152,3 +152,15 @@ export const grl019BankEntries = pgTable("grl019_ofx_lancamentos", {
   check("grl019_ofx_lancamento_valor", sql`${table.cents} <> 0 and abs(${table.cents}) <= 9007199254740991`),
   check("grl019_ofx_lancamento_revisao", sql`${table.review} in ('conflict', 'unstable')`),
 ]).enableRLS();
+
+export const grl019BankLinks = pgTable("grl019_ofx_vinculos", {
+  reconciliationId: text("reconciliation_id").primaryKey().references(() => grl019Reconciliations.id),
+  entryId: uuid("entry_id").notNull().references(() => grl019BankEntries.id),
+  origin: text("origin").notNull(),
+  bankSnapshot: jsonb("bank_snapshot").notNull(),
+  linkedAt: date("linked_at").notNull().defaultNow(),
+}, (table) => [
+  index("grl019_ofx_vinculos_entry_idx").on(table.entryId),
+  check("grl019_ofx_vinculos_origem", sql`${table.origin} in ('ofx', 'manual')`),
+  teamRead("Equipe le vinculos bancarios"),
+]).enableRLS();

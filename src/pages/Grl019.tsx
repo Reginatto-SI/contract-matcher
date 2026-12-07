@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  cloudErrorMessage, cloudNeedsReload, confirmOnServer, loadCloudData, reverseOnServer, saveImport, saveSharedPreferences,
+  cloudErrorMessage, cloudNeedsReload, confirmOnServer, linkManualOnServer, loadCloudData, reverseOnServer, saveImport, saveSharedPreferences,
   verifyExportRevision, type StoredImport,
 } from "@/lib/grl019/history-store";
 import { AlertTriangle, CheckCircle2, Download, Eraser, FileSpreadsheet, ListChecks, Search, Unlink, X, type LucideIcon } from "lucide-react";
 import { AnalysisExitGuard } from "@/components/AnalysisExitGuard";
+import { bankCompanyLabel, canUseBankCredit, type BankEntry } from "@/lib/grl019/ofx-store";
 import { BankStatement } from "@/components/grl019/BankStatement";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { BackToModules } from "@/components/ModuleNavigation";
@@ -26,13 +27,13 @@ import { GRL019_LAYOUT } from "@/lib/grl019/layout";
 import type { Grl019Report, ReportColumn } from "@/lib/grl019/report";
 import { buildCandidatos, candidateSearch } from "@/lib/grl019/reconcile";
 import type { Grl019Contrato } from "@/lib/grl019/parse";
-import { amountDraftCaret, formatAmountDraft, formatCents, normalizeAmountText, normalizePtaxText, parseAmountCents, parsePtaxMicros, PTAX_SCALE } from "@/lib/grl019/money";
+import { amountDraftCaret, amountInput, formatAmountDraft, formatCents, normalizeAmountText, normalizePtaxText, parseAmountCents, parsePtaxMicros, PTAX_SCALE } from "@/lib/grl019/money";
 import { availableBalanceCents, distribute, makeAccounts, selectionContext, selectionIssue, tradingIssue, type Reconciliation } from "@/lib/grl019/session";
 import {
   allocationColumnIds, cellText, mergePreferences, normalizeSearch, originalSearchText, preferenceKey, readPreferences, sortCandidates, systemColumns,
   type ColumnPreference, type ColumnSort, type SessionCandidate,
 } from "@/lib/grl019/table-view";
-import { civilDate, civilInCuiaba, indexActiveParcels, makeContractTerms, todayCuiaba, volumeSummary } from "@/lib/grl019/volume";
+import { civilDate, civilInCuiaba, displayCivil, indexActiveParcels, makeContractTerms, todayCuiaba, volumeSummary } from "@/lib/grl019/volume";
 import { cn } from "@/lib/utils";
 
 const initialColumns: ReportColumn[] = [...GRL019_LAYOUT.requiredColumns, "CONTRATO CLIENTE"].map((label) => ({
@@ -63,6 +64,9 @@ function Kpi({ icon: Icon, label, value, tone }: { icon: LucideIcon; label: stri
 
 export default function Grl019() {
   const [tab, setTab] = useState("contracts");
+  const [bankVisited, setBankVisited] = useState(false);
+  const [bankCredit, setBankCredit] = useState<BankEntry | null>(null);
+  const [reviewedBankRevision, setReviewedBankRevision] = useState<string>();
   const [storedImport, setStoredImport] = useState<StoredImport | null>(null);
   const report = storedImport?.report ?? null;
   const [importOpen, setImportOpen] = useState(false);
@@ -167,6 +171,7 @@ export default function Grl019() {
   const referenciaCents = received > 0 ? received : null;
   const commonRate = parsePtaxMicros(ptaxText);
   const invalidPtax = !!ptaxText.trim() && commonRate === null;
+  const exceedsBankBalance = !!bankCredit && received > bankCredit.availableCents;
   const invalidReceived = !!reference.trim() && referenciaCents === null;
   const originalSearch = useMemo(() => {
     const index = new Map<Grl019Contrato, string>();
@@ -252,6 +257,7 @@ export default function Grl019() {
         !matchesAdvanced(contract)
       )) return [];
       const account = accounts.get(contract)!;
+      if (bankCredit && (account.companyKey !== bankCredit.scope || account.issue || !account.balance || tradingIssue(contract, null))) return [];
       const { active, terms, volume, verified } = volumeByRow.get(contract)!;
       const draftUnits = draft?.balanceAfter != null && account.balance != null ? account.balance - draft.balanceAfter : null;
       const row: SessionCandidate = {
@@ -267,7 +273,7 @@ export default function Grl019() {
         return value !== "—" && normalizeSearch(value).includes(query);
       }) ? [row] : [];
     });
-  }, [report, allCandidates, matchesAdvanced, search, originalSearch, trading, farmers, catalog, accounts, distribution.drafts, rates, rowIds, onlySelected, context, volumeByRow]);
+  }, [report, allCandidates, matchesAdvanced, search, originalSearch, trading, farmers, catalog, accounts, distribution.drafts, rates, rowIds, onlySelected, context, volumeByRow, bankCredit]);
 
   const sorted = useMemo(() => sort ? sortCandidates(candidates, columnById.get(sort.id), sort.direction) : candidates,
     [candidates, columnById, sort]);
@@ -300,8 +306,9 @@ export default function Grl019() {
 
   function selectContract(contract: Grl019Contrato, checked: boolean) {
     const account = accounts.get(contract);
-    if (checked && (account?.issue || selectionIssue(contract, account, context))) return;
-    if (checked) confirming.current = false;
+    if (checked && (account?.issue || selectionIssue(contract, account, context)
+      || (bankCredit && account?.companyKey !== bankCredit.scope))) return;
+    if (confirming.current) return;
     if (!checked && selected.size === 1) {
       setShowSelected(false);
       if (onlySelected) setPage(0);
@@ -316,20 +323,68 @@ export default function Grl019() {
     });
   }
 
+  function startBankReconciliation(credit: BankEntry, reviewedRevision?: string) {
+    if (!canUseBankCredit(credit) || cloud !== "ready" || !storedImport?.keys || confirming.current
+      || (reviewedRevision !== undefined && reviewedRevision !== revision)) return;
+    if (bankCredit?.id !== credit.id || !selected.size) {
+      clearSelection();
+      setPtaxText("");
+      setPtaxOverrides(new Map());
+      setReference(amountInput(credit.availableCents));
+      setReceivedOn(credit.postedOn);
+    }
+    setBankCredit(credit);
+    setReviewedBankRevision(reviewedRevision);
+    setTab("contracts");
+  }
+
+  function clearBankCredit() {
+    setBankCredit(null);
+    setReviewedBankRevision(undefined);
+    clearSelection();
+    setReference("");
+    setReceivedOn(todayCuiaba());
+    setPtaxText("");
+    setPtaxOverrides(new Map());
+  }
+
+  async function associateManual(credit: BankEntry, payment: Reconciliation) {
+    if (!canUseBankCredit(credit) || cloud !== "ready" || revision === null || exportingRef.current || confirming.current) {
+      throw new Error("grl019_history_changed");
+    }
+    confirming.current = true;
+    setSaving(true);
+    try {
+      await linkManualOnServer(credit.id, payment.id, revision);
+      await loadFromCloud();
+      if (bankCredit?.id === credit.id) clearBankCredit();
+    } catch (error) {
+      if (cloudNeedsReload(error)) setCloud("error");
+      throw error;
+    } finally {
+      confirming.current = false;
+      setSaving(false);
+    }
+  }
+
   async function confirmReconciliation() {
-    if (!distribution.canConfirm || !validReceivedOn || confirming.current || exportingRef.current || cloud !== "ready" || referenciaCents === null ||
+    if (!distribution.canConfirm || exceedsBankBalance || !validReceivedOn || confirming.current || exportingRef.current || cloud !== "ready" || referenciaCents === null ||
       revision === null || !storedImport?.keys) return;
     confirming.current = true;
     setSaving(true);
     // Nova tentativa do mesmo pagamento reutiliza a id: o servidor não grava duas vezes.
-    const signature = JSON.stringify([storedImport.id, revision, referenciaCents, receivedOn, distribution.allocations]);
+    const distinctReceipt = !!bankCredit && reviewedBankRevision === revision;
+    const signature = JSON.stringify([storedImport.id, revision, referenciaCents, receivedOn, bankCredit?.id, distinctReceipt, distribution.allocations]);
     if (pendingPayment.current?.signature !== signature) pendingPayment.current = { signature, id: crypto.randomUUID() };
     const draft = { id: pendingPayment.current.id, receivedCents: referenciaCents, allocations: distribution.allocations };
     let confirmed: Awaited<ReturnType<typeof confirmOnServer>>;
     try {
-      confirmed = await confirmOnServer(draft, storedImport.id, revision, receivedOn);
+      confirmed = await confirmOnServer(draft, storedImport.id, revision, receivedOn, bankCredit?.id, distinctReceipt);
     } catch (error) {
       if (cloudNeedsReload(error)) setCloud("error");
+      if (bankCredit && error && typeof error === "object" && "message" in error && error.message === "grl019_ofx_manual_review") {
+        setTab("bank");
+      }
       toast({ title: "Conciliação não confirmada", description: cloudErrorMessage(error), variant: "destructive" });
       return;
     } finally {
@@ -342,12 +397,9 @@ export default function Grl019() {
     setHistory((current) => [...current.filter(({ id }) => id !== payment.id), payment]);
     setLastConfirmedId(payment.id);
     setRevision(nextRevision);
-    clearSelection();
-    setReference("");
-    setReceivedOn(todayCuiaba());
-    setPtaxText("");
-    setPtaxOverrides(new Map());
-    referenceInput.current?.focus();
+    clearBankCredit();
+    if (bankCredit) setTab("bank");
+    else referenceInput.current?.focus();
     toast({ title: "Conciliação confirmada", description: `${formatCents(payment.receivedCents)} registrados no histórico.` });
   }
 
@@ -358,8 +410,10 @@ export default function Grl019() {
     setExporting(true);
     try {
       const { downloadGrl019Excel } = await import("@/lib/grl019/export-xlsx");
-      await verifyExportRevision(revision);
-      if (!request?.signal.aborted) downloadGrl019Excel(history, ids, storedImport);
+      const selectedIds = new Set(ids);
+      const entryIds = history.flatMap(({ id, bankLink }) => selectedIds.has(id) && bankLink ? [bankLink.entryId] : []);
+      const bankStates = await verifyExportRevision(revision, entryIds);
+      if (!request?.signal.aborted) downloadGrl019Excel(history, ids, storedImport, bankStates);
     } catch (error) {
       if (request?.signal.aborted) return;
       if (cloudNeedsReload(error)) setCloud("error");
@@ -425,7 +479,10 @@ export default function Grl019() {
   ].filter(({ value }) => !!value);
 
   return (
-    <Tabs value={tab} onValueChange={setTab} className="min-h-screen bg-background">
+    <Tabs value={tab} onValueChange={(value) => {
+        if (value === "bank") setBankVisited(true);
+        setTab(value);
+      }} className="min-h-screen bg-background">
       <AnalysisExitGuard active={!!(importOpen || reference || ptaxText || selected.size || saving)} />
       <header className="border-b bg-card">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-x-6 gap-y-2 px-4 py-3 sm:px-6">
@@ -470,13 +527,28 @@ export default function Grl019() {
         </div>
       </header>
 
-      <TabsContent value="bank" className="mx-auto max-w-[1440px] px-4 py-3 sm:px-6">
-        {tab === "bank" && <BankStatement />}
+      <TabsContent value="bank" forceMount className="mx-auto max-w-[1440px] px-4 py-3 data-[state=inactive]:hidden sm:px-6">
+        {bankVisited && <BankStatement active={tab === "bank"} history={history} revision={revision}
+          historyReady={cloud === "ready"} busy={saving || exporting} onReload={loadFromCloud}
+          canStart={!!storedImport?.keys && (!selected.size || !!bankCredit)}
+          onStart={startBankReconciliation} onAssociate={associateManual} />}
       </TabsContent>
       <TabsContent value="contracts" forceMount className="data-[state=inactive]:hidden">
       <main className={cn("mx-auto max-w-[1440px] space-y-3 px-4 py-4 sm:px-6",
         selected.size > 0 && "pb-60 md:pb-40")}>
 
+        {bankCredit && <Card className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
+          <div className="min-w-0">
+            <p className="font-semibold">Extrato OFX · {bankCompanyLabel(bankCredit)} · {bankCredit.account}</p>
+            <p className="break-words text-muted-foreground">
+              {displayCivil(bankCredit.postedOn)} · {formatCents(bankCredit.availableCents)} disponíveis · {bankCredit.memo} · FITID {bankCredit.fitid}
+              {bankCredit.reference && ` · Ref. ${bankCredit.reference}`}
+            </p>
+          </div>
+          <Button variant="ghost" size="sm" disabled={saving} onClick={() => { clearBankCredit(); setTab("bank"); }}>
+            <X aria-hidden="true" />Cancelar uso do crédito
+          </Button>
+        </Card>}
         {lastConfirmed && (
           <Card className="flex flex-wrap items-center justify-between gap-2 p-3 shadow-sm">
             <span className="text-sm">Última conciliação confirmada · {formatCents(lastConfirmed.receivedCents)}</span>
@@ -529,7 +601,7 @@ export default function Grl019() {
                 <div className="min-w-0 space-y-1.5">
                   <Label htmlFor="grl019-reference">Valor recebido (R$)</Label>
                   <Input id="grl019-reference" ref={referenceInput} inputMode="decimal" placeholder="R$ 0,00" value={reference} disabled={!report}
-                    aria-invalid={invalidReceived} aria-describedby={invalidReceived ? "grl019-reference-error" : undefined}
+                    aria-invalid={invalidReceived || exceedsBankBalance} aria-describedby={invalidReceived || exceedsBankBalance ? "grl019-reference-error" : undefined}
                     onBlur={() => setReference((value) => normalizeAmountText(value.endsWith(",") ? value.slice(0, -1) : value))}
                     onChange={(event) => {
                       const input = event.currentTarget;
@@ -567,11 +639,13 @@ export default function Grl019() {
                       setReference(formatted);
                       setPage(0);
                     }} />
-                  {invalidReceived && <p id="grl019-reference-error" className="text-xs text-destructive">Informe um valor positivo com até duas casas decimais.</p>}
+                  {(invalidReceived || exceedsBankBalance) && <p id="grl019-reference-error" className="text-xs text-destructive">
+                    {exceedsBankBalance ? "O valor excede o saldo do crédito bancário." : "Informe um valor positivo com até duas casas decimais."}
+                  </p>}
                 </div>
                 <div className="min-w-0 space-y-1.5">
                   <Label htmlFor="grl019-received-on">Recebimento bancário</Label>
-                  <Input id="grl019-received-on" type="date" value={receivedOn} disabled={!report || saving}
+                  <Input id="grl019-received-on" type="date" value={receivedOn} readOnly={!!bankCredit} disabled={!report || saving}
                     aria-invalid={!validReceivedOn} required onChange={(event) => setReceivedOn(event.target.value)} />
                 </div>
                 <div className="min-w-0 space-y-1.5">
@@ -633,7 +707,7 @@ export default function Grl019() {
       </main>
       {tab === "contracts" && selected.size > 0 && <ReconciliationBar count={selected.size} received={referenciaCents}
         payer={context?.payer ?? null} assigned={distribution.assignedCents} difference={distribution.differenceCents} issue={distribution.issue}
-        canConfirm={distribution.canConfirm && validReceivedOn && cloud === "ready" && !exporting} busy={saving} onlySelected={onlySelected}
+        canConfirm={distribution.canConfirm && !exceedsBankBalance && validReceivedOn && cloud === "ready" && !exporting} busy={saving} onlySelected={onlySelected}
         onToggleSelected={() => { setShowSelected(!onlySelected); setPage(0); }}
         onClear={clearSelection} onConfirm={confirmReconciliation} />}
       </TabsContent>

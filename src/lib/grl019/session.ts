@@ -32,11 +32,30 @@ export interface Allocation {
   financialBalanceUnits?: number;
 }
 
+export interface BankReference {
+  company: string;
+  scope: string;
+  account: string;
+  postedOn: string;
+  memo: string;
+  reference: string | null;
+  fitid: string;
+  cents: number;
+}
+
+export interface BankLink {
+  entryId: string;
+  origin: "manual" | "ofx";
+  bank: BankReference;
+  linkedAt: string;
+}
+
 export interface Reconciliation {
   id: string;
   confirmedAt: string;
   receivedCents: number;
   allocations: Allocation[];
+  bankLink?: BankLink;
   /** Estorno permanente: o registro é preservado, mas deixa de abater saldo. */
   reversedAt?: string | null;
 }
@@ -58,6 +77,15 @@ export interface DraftAllocation {
 
 const normalizeId = (value: string) => value.normalize("NFC").trim().replace(/\s+/g, " ").toUpperCase();
 const normalizeCode = (value: string) => normalizeId(value).replace(/^0+(?=\d+$)/, "");
+
+export function snapshotCompanyScope(snapshot: Pick<ContractSnapshot, "company" | "companyCode">) {
+  const code = normalizeCode(snapshot.companyCode ?? "");
+  return code ? `code:${code}` : `name:${normalizeId(snapshot.company ?? "")}`;
+}
+
+export function reconciliationOrigin(payment: Reconciliation) {
+  return payment.bankLink?.origin === "ofx" ? "Extrato OFX" : "Manual";
+}
 
 export function tradingIssue(contract: Pick<Grl019Contrato, "trading">, payer: string | null) {
   const linked = normalizeId(contract.trading ?? "");

@@ -1,14 +1,21 @@
 import { supabase } from "@/integrations/supabase/client";
+import type { BankExportStates } from "./ofx-store";
 import { GRL019_LAYOUT } from "./layout";
 import type { Grl019Contrato } from "./parse";
 import type { Grl019Report, ReportColumn } from "./report";
-import type { Allocation, Reconciliation } from "./session";
+import type { Allocation, BankLink, Reconciliation } from "./session";
 import { sanitizePreferences, type ColumnPreference } from "./table-view";
 
 /** Persistência do GRL019 no Lovable Cloud. Gravações financeiras só passam pelas funções do servidor. */
 
 const serverMessages: Record<string, string> = {
   grl019_catalog_upgrade: "O GRL019 precisa da migration 0004 para preservar referências comerciais e pendências.",
+  grl019_ofx_unavailable: "Este crédito está indisponível ou requer revisão no extrato.",
+  grl019_ofx_balance: "O saldo bancário disponível não comporta este valor. Confira o extrato.",
+  grl019_ofx_scope: "A conciliação deve pertencer à cooperativa vinculada à conta bancária.",
+  grl019_ofx_date: "A data de recebimento diverge da data do crédito no extrato.",
+  grl019_ofx_manual_review: "Há conciliações manuais compatíveis. Confira o comprovante e revise o crédito no extrato.",
+  grl019_ofx_manual: "A conciliação manual está estornada, vinculada ou indisponível.",
   grl019_invalid_received_date: "Informe uma data válida de recebimento bancário.",
   grl019_forbidden: "Sessão da equipe expirada. Entre novamente com a senha.",
   grl019_insufficient_balance: "O saldo de um dos contratos mudou e não comporta este valor. Atualize a página e revise.",
@@ -52,7 +59,7 @@ export async function loadHistory(): Promise<Reconciliation[]> {
 
   do {
     const { data, count, error } = await supabase.from("grl019_conciliacoes")
-      .select("id, confirmed_at, received_cents, allocations, reversed_at", expected === null ? { count: "exact" } : {})
+      .select("id, confirmed_at, received_cents, allocations, reversed_at, grl019_ofx_vinculos(entry_id, origin, bank_snapshot, linked_at)", expected === null ? { count: "exact" } : {})
       .order("confirmed_at").order("id").range(rows.length, rows.length + pageSize - 1);
     if (error) throw error;
     expected ??= count;
@@ -67,7 +74,14 @@ export async function loadHistory(): Promise<Reconciliation[]> {
         throw new Error("grl019_history_incomplete");
       }
       ids.add(row.id);
-      rows.push({ id: row.id, confirmedAt: row.confirmed_at, receivedCents: row.received_cents, allocations, reversedAt: row.reversed_at });
+      const link = row.grl019_ofx_vinculos;
+      if (link && (!(link.origin === "manual" || link.origin === "ofx") || !link.bank_snapshot)) {
+        throw new Error("grl019_history_incomplete");
+      }
+      const bankLink: BankLink | undefined = link ? { entryId: link.entry_id, origin: link.origin as BankLink["origin"],
+        bank: link.bank_snapshot as unknown as BankLink["bank"], linkedAt: link.linked_at } : undefined;
+      rows.push({ id: row.id, confirmedAt: row.confirmed_at, receivedCents: row.received_cents, allocations,
+        reversedAt: row.reversed_at, ...(bankLink && { bankLink }) });
     }
   } while (rows.length < expected);
   if (rows.length !== expected) throw new Error("grl019_history_incomplete");
@@ -126,9 +140,23 @@ export async function loadCloudData() {
   return { rows, latest, revision, shared: after.shared };
 }
 
-export async function verifyExportRevision(revision: string) {
+export async function verifyExportRevision(revision: string, entryIds: string[] = []): Promise<BankExportStates | undefined> {
   const previous = cached;
   if (!previous || previous.revision !== revision) throw new Error("grl019_history_incomplete");
+  if (entryIds.length) {
+    const { data, error } = await supabase.rpc("grl019_ofx_export_state", {
+      p_revision: revision, p_entry_ids: [...new Set(entryIds)],
+    }).then((response) => response, (error: unknown) => ({ data: null, error }));
+    if (cloudNeedsReload(error)) throw error;
+    const bank = data as unknown as { sessionId: string; revision: string; entries: BankExportStates } | null;
+    if (!error && bank?.sessionId && bank.revision) {
+      if (bank.sessionId !== previous.sessionId) throw new Error("grl019_forbidden");
+      if (cached !== previous || bank.revision !== revision) throw new Error("grl019_history_changed");
+      return bank.entries;
+    }
+    // A exportação financeira ainda exige a conferência da sessão e da revisão.
+    // Sem leitura bancária verificável, o Excel sinaliza situação indisponível.
+  }
   const current = await readCloudState().catch((error: unknown) => {
     if (cloudNeedsReload(error)) throw error;
     throw new Error("grl019_export_unverified");
@@ -139,17 +167,18 @@ export async function verifyExportRevision(revision: string) {
   }
 }
 
-type Confirmed = Pick<Reconciliation, "confirmedAt" | "allocations" | "reversedAt"> & { revision: string };
+type Confirmed = Pick<Reconciliation, "confirmedAt" | "allocations" | "reversedAt" | "bankLink"> & { revision: string };
 
-export async function confirmOnServer(payment: Omit<Reconciliation, "confirmedAt">, importId: string, revision: string, receivedOn: string) {
+export async function confirmOnServer(payment: Omit<Reconciliation, "confirmedAt">, importId: string, revision: string, receivedOn: string, bankEntryId?: string, distinctReceipt = false) {
   const previous = cached;
   const { data, error } = await supabase.rpc("grl019_confirmar", {
     p_id: payment.id, p_received_cents: payment.receivedCents, p_import_id: importId, p_revision: revision, p_received_on: receivedOn,
+    ...(bankEntryId && { p_bank_entry: bankEntryId, p_distinct_receipt: distinctReceipt }),
     p_allocations: payment.allocations.map(({ contract, brlCents, units, ptaxMicros }) => ({ key: contract.key, brlCents, units, ptaxMicros })),
   });
   if (error) throw error;
   const saved = data as unknown as Confirmed;
-  if (typeof saved?.confirmedAt !== "string" || !Array.isArray(saved.allocations) || !saved.allocations.length) {
+  if ((bankEntryId && saved?.bankLink?.entryId !== bankEntryId) || typeof saved?.confirmedAt !== "string" || !Array.isArray(saved.allocations) || !saved.allocations.length) {
     throw new Error("grl019_history_incomplete");
   }
   const nextRevision = requireRevision(saved.revision);
@@ -158,6 +187,13 @@ export async function confirmOnServer(payment: Omit<Reconciliation, "confirmedAt
     cached = { ...previous, revision: nextRevision, rows: [...previous.rows.filter(({ id }) => id !== payment.id), confirmed] };
   }
   return { ...saved, revision: nextRevision };
+}
+
+export async function linkManualOnServer(entryId: string, paymentId: string, revision: string) {
+  const { error } = await supabase.rpc("grl019_ofx_link_manual", {
+    p_entry_id: entryId, p_payment_id: paymentId, p_revision: revision,
+  });
+  if (error) throw error;
 }
 
 export async function reverseOnServer(id: string, revision: string) {
