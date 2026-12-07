@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type Ref } from "react";
 import { ChevronLeft, ChevronRight, ChevronsUpDown, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,12 +14,14 @@ interface Props {
   value: string[];
   disabled?: boolean;
   single?: boolean;
+  placeholder?: string;
+  triggerRef?: Ref<HTMLButtonElement>;
   onChange: (value: string[]) => void;
 }
 
 const pageSize = 50;
 
-export function FilterMultiSelect({ id, label, options, value, disabled, single, onChange }: Props) {
+export function FilterMultiSelect({ id, label, options, value, disabled, single, placeholder, triggerRef, onChange }: Props) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
@@ -33,7 +35,7 @@ export function FilterMultiSelect({ id, label, options, value, disabled, single,
   const currentPage = Math.min(page, pages - 1);
   const start = currentPage * pageSize;
   const visible = results.slice(start, start + pageSize);
-  const summary = filterSelectionLabel(options, value, options.length || disabled ? "Todas" : "Sem opções");
+  const summary = filterSelectionLabel(options, value, options.length || disabled ? placeholder ?? "Todas" : "Sem opções");
 
   function toggle(id: string, checked: boolean) {
     onChange(checked ? single ? [id] : [...value, id] : value.filter((item) => item !== id));
@@ -50,7 +52,7 @@ export function FilterMultiSelect({ id, label, options, value, disabled, single,
       <Label id={`${id}-label`} htmlFor={id}>{label}</Label>
       <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) { setQuery(""); setPage(0); } }}>
         <PopoverTrigger asChild>
-          <Button id={id} variant="outline" aria-expanded={open}
+          <Button id={id} ref={triggerRef} variant="outline" aria-expanded={open}
             aria-labelledby={`${id}-label ${id}-summary`}
             disabled={disabled || !options.length} className="w-full justify-between px-3 font-normal">
             <span id={`${id}-summary`} className="truncate" title={summary}>{summary}</span>

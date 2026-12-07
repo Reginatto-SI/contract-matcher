@@ -15,6 +15,10 @@ const { verifyExport, downloadExcel } = vi.hoisted(() => ({
   verifyExport: vi.fn<(revision: string) => Promise<void>>(), downloadExcel: vi.fn(),
 }));
 vi.mock("@/lib/grl019/export-xlsx", () => ({ downloadGrl019Excel: downloadExcel }));
+vi.mock("@/lib/grl019/ofx-store", async (original) => ({
+  ...await original<typeof import("@/lib/grl019/ofx-store")>(),
+  bankContext: async () => ({ accounts: [] }), listBankEntries: async () => ({ rows: [], total: 0 }),
+}));
 vi.mock("@/lib/grl019/history-store", () => ({
   cloudErrorMessage: () => "Falha simulada.",
   cloudNeedsReload: () => false,
@@ -72,6 +76,7 @@ async function renderModule() {
   const view = render(<RouterProvider router={createMemoryRouter([{ path: "/grl019", element: <Grl019 /> }], {
     initialEntries: ["/grl019"],
   })} />);
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "Contratos" }), { button: 0, ctrlKey: false });
   await waitFor(() => expect(screen.getByRole("button", { name: "Importar GRL019" })).toBeEnabled());
   return view;
 }
@@ -98,7 +103,7 @@ it("importa 59 colunas, encontra o contrato cliente textual e abre seu detalhe",
   expect(within(table).getByRole("button", { name: "Cooperativa" })).toBeVisible();
   fireEvent.click(within(table).getByRole("button", { name: /Detalhes do contrato 100/ }));
   const detail = await screen.findByRole("dialog", { name: "Contrato MX 100" });
-  expect(within(detail).getByText("000729")).toBeVisible();
+  expect(within(detail).getAllByText("000729")[0]).toBeVisible();
   fireEvent.click(within(detail).getByRole("button", { name: "Close" }));
   fireEvent.change(screen.getByLabelText("Pesquisa global"), { target: { value: "000729" } });
   expect(within(table).queryByRole("button", { name: /Detalhes do contrato 101/ })).not.toBeInTheDocument();

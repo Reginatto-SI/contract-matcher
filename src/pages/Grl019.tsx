@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import {
   cloudErrorMessage, cloudNeedsReload, confirmOnServer, linkManualOnServer, loadCloudData, reverseOnServer, saveImport, saveSharedPreferences,
   verifyExportRevision, type StoredImport,
@@ -6,6 +6,7 @@ import {
 import { AlertTriangle, CheckCircle2, Download, Eraser, FileSpreadsheet, ListChecks, Search, Unlink, X, type LucideIcon } from "lucide-react";
 import { AnalysisExitGuard } from "@/components/AnalysisExitGuard";
 import { bankCompanyLabel, canUseBankCredit, type BankEntry } from "@/lib/grl019/ofx-store";
+import { ReceiptAmount } from "@/components/grl019/ReceiptAmount";
 import { BankStatement } from "@/components/grl019/BankStatement";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { BackToModules } from "@/components/ModuleNavigation";
@@ -16,6 +17,8 @@ import { SessionHistory } from "@/components/grl019/SessionHistory";
 import { ContractsTable } from "@/components/grl019/ContractsTable";
 import { ImportDialog } from "@/components/grl019/ImportDialog";
 import { FilterMultiSelect } from "@/components/grl019/FilterMultiSelect";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -27,13 +30,14 @@ import { GRL019_LAYOUT } from "@/lib/grl019/layout";
 import type { Grl019Report, ReportColumn } from "@/lib/grl019/report";
 import { buildCandidatos, candidateSearch } from "@/lib/grl019/reconcile";
 import type { Grl019Contrato } from "@/lib/grl019/parse";
-import { amountDraftCaret, amountInput, formatAmountDraft, formatCents, normalizeAmountText, normalizePtaxText, parseAmountCents, parsePtaxMicros, PTAX_SCALE } from "@/lib/grl019/money";
+import { amountInput, formatCents, normalizePtaxText, parseAmountCents, parsePtaxMicros, PTAX_SCALE } from "@/lib/grl019/money";
 import { availableBalanceCents, distribute, makeAccounts, selectionContext, selectionIssue, tradingIssue, type Reconciliation } from "@/lib/grl019/session";
 import {
   allocationColumnIds, cellText, mergePreferences, normalizeSearch, originalSearchText, preferenceKey, readPreferences, sortCandidates, systemColumns,
-  type ColumnPreference, type ColumnSort, type SessionCandidate,
+  sanitizePreferences, type ColumnPreference, type ColumnSort, type SessionCandidate,
 } from "@/lib/grl019/table-view";
 import { civilDate, civilInCuiaba, displayCivil, indexActiveParcels, makeContractTerms, todayCuiaba, volumeSummary } from "@/lib/grl019/volume";
+import { eligibleBankContract, workspaceColumns, workspaceDefaults, workspaceVolumes } from "@/lib/grl019/workspace";
 import { cn } from "@/lib/utils";
 
 const initialColumns: ReportColumn[] = [...GRL019_LAYOUT.requiredColumns, "CONTRATO CLIENTE"].map((label) => ({
@@ -62,46 +66,91 @@ function Kpi({ icon: Icon, label, value, tone }: { icon: LucideIcon; label: stri
   );
 }
 
+interface Draft {
+  reference: string;
+  selected: Map<Grl019Contrato, string | null>;
+  ptaxOverrides: Map<Grl019Contrato, string>;
+  showSelected: boolean;
+}
+const emptyDraft = (): Draft => ({ reference: "", selected: new Map(), ptaxOverrides: new Map(), showSelected: false });
+const workspacePreferenceKey = "grl019.workspace-columns.v1";
+const workspaceColumnById = new Map(workspaceColumns.map((column) => [column.id, column]));
+
+type BankChange = { credit: BankEntry; reviewedRevision?: string } | { trading: string } | { clear: true };
+
 export default function Grl019() {
-  const [tab, setTab] = useState("contracts");
+  const [tab, setTab] = useState("workspace");
+  const inWorkspace = tab === "workspace";
   const [bankVisited, setBankVisited] = useState(false);
-  const [bankCredit, setBankCredit] = useState<BankEntry | null>(null);
+  const [activeCredit, setBankCredit] = useState<BankEntry | null>(null);
+  const bankCredit = inWorkspace ? activeCredit : null;
+  const [creditRevision, setCreditRevision] = useState<string | null>(null);
+  const [creditNeedsReview, setCreditNeedsReview] = useState(false);
   const [reviewedBankRevision, setReviewedBankRevision] = useState<string>();
+  const [bankTrading, setBankTrading] = useState("");
+  const [bankSearch, setBankSearch] = useState("");
+  const [queuedBankChange, setQueuedBankChange] = useState<BankChange | null>(null);
+  const [bankRefresh, setBankRefresh] = useState(0);
+  const [bankPreferences, setBankPreferences] = useState(() => {
+    try {
+      const saved = sanitizePreferences(JSON.parse(localStorage.getItem(workspacePreferenceKey) ?? "[]"));
+      return [...saved.filter(({ id }) => workspaceColumnById.has(id)),
+        ...workspaceDefaults.filter(({ id }) => !saved.some((preference) => preference.id === id))];
+    } catch { return workspaceDefaults; }
+  });
   const [storedImport, setStoredImport] = useState<StoredImport | null>(null);
   const report = storedImport?.report ?? null;
   const [importOpen, setImportOpen] = useState(false);
   const [trading, setTrading] = useState<string[]>([]);
   const [farmers, setFarmers] = useState<string[]>([]);
-  const [receivedOn, setReceivedOn] = useState(todayCuiaba);
+  const [manualDate, setReceivedOn] = useState(todayCuiaba);
+  const receivedOn = inWorkspace ? bankCredit?.postedOn ?? "" : manualDate;
   const validReceivedOn = civilDate(receivedOn) === receivedOn;
-  const [reference, setReference] = useState("");
   const [ptaxText, setPtaxText] = useState("");
-  const [search, setSearch] = useState("");
+  const [manualSearch, setSearch] = useState("");
+  const search = inWorkspace ? bankSearch : manualSearch;
   const [advanced, setAdvanced] = useState(emptyFilters);
-  const [page, setPage] = useState(0);
+  const [manualPage, setManualPage] = useState(0);
+  const [bankPage, setBankPage] = useState(0);
+  const [page, setPage] = inWorkspace ? [bankPage, setBankPage] : [manualPage, setManualPage];
   const [history, setHistory] = useState<Reconciliation[]>([]);
   const [lastConfirmedId, setLastConfirmedId] = useState<string | null>(null);
   const lastConfirmed = lastConfirmedId ? history.find(({ id, reversedAt }) => id === lastConfirmedId && !reversedAt) : undefined;
-  const [selected, setSelected] = useState(new Map<Grl019Contrato, string | null>());
-  const [ptaxOverrides, setPtaxOverrides] = useState(new Map<Grl019Contrato, string>());
-  const [showSelected, setShowSelected] = useState(false);
+  const [manualDraft, setManualDraft] = useState(emptyDraft);
+  const [bankDraft, setBankDraft] = useState(emptyDraft);
+  const [draft, setDraft] = inWorkspace ? [bankDraft, setBankDraft] : [manualDraft, setManualDraft];
+  const { reference, selected, ptaxOverrides, showSelected } = draft;
+  function setDraftField<K extends keyof Draft>(key: K, value: SetStateAction<Draft[K]>) {
+    setDraft((current) => ({ ...current, [key]: typeof value === "function" ? value(current[key]) : value }));
+  }
+  const setSelected = (value: SetStateAction<Draft["selected"]>) => setDraftField("selected", value);
+  const setPtaxOverrides = (value: SetStateAction<Draft["ptaxOverrides"]>) => setDraftField("ptaxOverrides", value);
+  const setShowSelected = (value: boolean) => setDraftField("showSelected", value);
+  const setReference = (value: string) => setDraftField("reference", value);
   const referenceInput = useRef<HTMLInputElement>(null);
+  const bankTradingInput = useRef<HTMLButtonElement>(null);
+  const focusBankTrading = useRef(false);
+  const loadedRevisionRef = useRef<string | null>(null);
   const confirming = useRef(false);
-  const pendingPayment = useRef<{ signature: string; id: string } | null>(null);
+  const pendingPayments = useRef<Partial<Record<"bank" | "manual", { signature: string; id: string }>>>({});
   const [saving, setSaving] = useState(false);
   const exportingRef = useRef(false);
   const [exporting, setExporting] = useState(false);
   const [cloud, setCloud] = useState<"loading" | "ready" | "error">("loading");
   const [revision, setRevision] = useState<string | null>(null);
+  const staleCredit = !!activeCredit && (creditNeedsReview || creditRevision !== revision);
+  const bankDraftDirty = !!activeCredit && (bankDraft.selected.size > 0 || bankDraft.ptaxOverrides.size > 0 ||
+    bankDraft.reference !== amountInput(activeCredit.availableCents));
   const cloudRequest = useRef<AbortController>();
   const [saved, setSaved] = useState(readPreferences);
-  const [sort, setSort] = useState<ColumnSort | null>(null);
+  const [manualSort, setManualSort] = useState<ColumnSort | null>(null);
+  const [bankSort, setBankSort] = useState<ColumnSort | null>(null);
+  const [sort, setSort] = inWorkspace ? [bankSort, setBankSort] : [manualSort, setManualSort];
 
-  const clearSelection = useCallback(() => {
-    setSelected(new Map());
-    setShowSelected(false);
+  function clearSelection() {
+    setDraft((current) => ({ ...current, selected: new Map(), showSelected: false }));
     setPage(0);
-  }, []);
+  }
 
   const loadFromCloud = useCallback(async () => {
     cloudRequest.current?.abort();
@@ -114,8 +163,11 @@ export default function Grl019() {
       setHistory(rows);
       setStoredImport(latest);
       setRevision(loadedRevision);
-      clearSelection();
-      setPtaxOverrides(new Map());
+      if (loadedRevisionRef.current !== loadedRevision) {
+        setManualDraft((current) => ({ ...current, selected: new Map(), ptaxOverrides: new Map(), showSelected: false }));
+        setManualPage(0);
+      }
+      loadedRevisionRef.current = loadedRevision;
       if (shared) setSaved(shared);
       else {
         // Primeira sincronização: leva as preferências locais existentes para a configuração da equipe.
@@ -126,8 +178,15 @@ export default function Grl019() {
     } catch {
       if (!request.signal.aborted) setCloud("error");
     }
-  }, [clearSelection]);
+  }, []);
 
+  useEffect(() => { loadedRevisionRef.current = revision; }, [revision]);
+  useEffect(() => {
+    if (inWorkspace && bankCredit && focusBankTrading.current) {
+      focusBankTrading.current = false;
+      bankTradingInput.current?.focus();
+    }
+  }, [bankCredit, inWorkspace]);
   useEffect(() => {
     const request = cloudRequest;
     void loadFromCloud();
@@ -169,10 +228,12 @@ export default function Grl019() {
   }, [catalog]);
   const received = parseAmountCents(reference.endsWith(",") ? reference.slice(0, -1) : reference);
   const referenciaCents = received > 0 ? received : null;
-  const commonRate = parsePtaxMicros(ptaxText);
+  const commonRate = inWorkspace ? null : parsePtaxMicros(ptaxText);
   const invalidPtax = !!ptaxText.trim() && commonRate === null;
   const exceedsBankBalance = !!bankCredit && received > bankCredit.availableCents;
   const invalidReceived = !!reference.trim() && referenciaCents === null;
+  const referenceError = exceedsBankBalance ? "O valor excede o saldo do crédito bancário."
+    : invalidReceived ? "Informe um valor positivo com até duas casas decimais." : undefined;
   const originalSearch = useMemo(() => {
     const index = new Map<Grl019Contrato, string>();
     return (contract: Grl019Contrato) => {
@@ -185,10 +246,6 @@ export default function Grl019() {
     };
   }, [report]);
 
-  const rates = useMemo(() => new Map(report?.contratos.map((contract) => {
-    const override = ptaxOverrides.get(contract)?.trim();
-    return [contract, contract.moeda === "USD" ? (override ? parsePtaxMicros(override) : commonRate) : null];
-  })), [report, ptaxOverrides, commonRate]);
   const accounts = useMemo(() => {
     const local = makeAccounts(report?.contratos ?? [], history, report?.columns, storedImport?.keys ?? undefined);
     report?.contratos.forEach((contract, index) => {
@@ -206,10 +263,23 @@ export default function Grl019() {
     });
     return local;
   }, [storedImport, report, history]);
+  const eligibleInCooperative = useMemo(() => bankCredit && report ? report.contratos.filter((contract) =>
+    eligibleBankContract(contract, accounts.get(contract), bankCredit.scope)) : [], [bankCredit, report, accounts]);
+  const bankTradingOptions = useMemo(() => {
+    const current = new Set(eligibleInCooperative.map(({ trading }) => trading));
+    return catalog.options.trading.filter(({ id }) => current.has(id));
+  }, [eligibleInCooperative, catalog]);
+  const relevantContracts = useMemo(() => inWorkspace ? (bankTrading
+    ? eligibleInCooperative.filter((contract) => !tradingIssue(contract, bankTrading)) : []) : report?.contratos ?? [],
+  [inWorkspace, bankTrading, eligibleInCooperative, report]);
+  const rates = useMemo(() => new Map(relevantContracts.map((contract) => {
+    const override = ptaxOverrides.get(contract)?.trim();
+    return [contract, contract.moeda === "USD" ? (override ? parsePtaxMicros(override) : commonRate) : null];
+  })), [relevantContracts, ptaxOverrides, commonRate]);
   const first = selected.keys().next().value;
   const context = useMemo(() => selectionContext(first, accounts), [first, accounts]);
   const distribution = useMemo(() => distribute(selected, accounts, rates, referenciaCents), [selected, accounts, rates, referenciaCents]);
-  const allCandidates = useMemo(() => report ? buildCandidatos(report.contratos, {
+  const allCandidates = useMemo(() => report ? buildCandidatos(relevantContracts, {
     trading: null, referenciaCents, ptax: null, busca: "",
     ptaxFor: (contract) => {
       const rate = rates.get(contract);
@@ -219,20 +289,20 @@ export default function Grl019() {
       const account = accounts.get(contract);
       return selectionIssue(contract, account, context) ? null : availableBalanceCents(account, rates.get(contract) ?? null);
     },
-  }) : [], [report, rates, referenciaCents, accounts, context]);
+  }) : [], [report, relevantContracts, rates, referenciaCents, accounts, context]);
   const rowIds = useMemo(() => new Map(report?.contratos.map((contract, index) => [contract, index])), [report]);
   const activeParcels = useMemo(() => indexActiveParcels(history), [history]);
   const volumeByRow = useMemo(() => {
     const termsFor = makeContractTerms(report?.columns ?? []);
-    return new Map(report?.contratos.map((row, index) => {
-      const key = storedImport?.keys?.[index];
+    return new Map(relevantContracts.map((row) => {
+      const key = storedImport?.keys?.[rowIds.get(row)!];
       const verified = !!key && !row.pendencia && accounts.get(row)?.snapshot?.key === key;
       const active = verified && key ? activeParcels.get(key) : undefined;
       const terms = termsFor(row);
       const volume = volumeSummary(terms, row.valorNegociacaoCents, row.moeda, verified ? active?.allocations ?? [] : null);
       return [row, { terms, active, volume, verified }] as const;
     }));
-  }, [report, accounts, activeParcels, storedImport]);
+  }, [report, relevantContracts, rowIds, accounts, activeParcels, storedImport]);
   const matchesAdvanced = useMemo(() => makeAdvancedPredicate(advanced, catalog, (row, field) => {
     const key = accounts.get(row)?.snapshot?.key;
     const active = key && activeParcels.get(key);
@@ -241,23 +311,11 @@ export default function Grl019() {
     return active.lastConfirmation ? civilInCuiaba(new Date(active.lastConfirmation)) : null;
   }), [advanced, catalog, accounts, activeParcels]);
   const onlySelected = showSelected && selected.size > 0;
-  const candidates = useMemo(() => {
-    if (!report) return [];
-    const query = normalizeSearch(search);
-    const matchesContract = candidateSearch(search);
-    const selectedTradings = new Set(trading);
-    const selectedFarmers = new Set(farmers);
-
-    return allCandidates.flatMap((candidate): SessionCandidate[] => {
+  const candidateRows = useMemo(() => {
+    return allCandidates.map((candidate): SessionCandidate => {
       const contract = candidate.contrato;
       const draft = distribution.drafts.get(contract);
-      if (onlySelected ? !draft : (
-        (selectedTradings.size > 0 && !selectedTradings.has(contract.trading)) ||
-        (selectedFarmers.size > 0 && !selectedFarmers.has(catalog.farmers.get(contract))) ||
-        !matchesAdvanced(contract)
-      )) return [];
       const account = accounts.get(contract)!;
-      if (bankCredit && (account.companyKey !== bankCredit.scope || account.issue || !account.balance || tradingIssue(contract, null))) return [];
       const { active, terms, volume, verified } = volumeByRow.get(contract)!;
       const draftUnits = draft?.balanceAfter != null && account.balance != null ? account.balance - draft.balanceAfter : null;
       const row: SessionCandidate = {
@@ -267,16 +325,32 @@ export default function Grl019() {
         ...candidate, rowId: rowIds.get(contract)!, account, draft,
         ptaxMicros: rates.get(contract) ?? null, selectionIssue: selectionIssue(contract, account, context),
       };
-      if (onlySelected || !query || matchesContract(contract) || originalSearch(contract).includes(query)) return [row];
+      return row;
+    });
+  }, [allCandidates, accounts, distribution.drafts, rates, rowIds, context, volumeByRow]);
+
+  const candidates = useMemo(() => {
+    const query = normalizeSearch(search);
+    const matchesContract = candidateSearch(search);
+    const selectedTradings = new Set(trading);
+    const selectedFarmers = new Set(farmers);
+    return candidateRows.filter((row) => {
+      if (onlySelected) return !!row.draft;
+      const contract = row.contrato;
+      if (!inWorkspace && ((selectedTradings.size > 0 && !selectedTradings.has(contract.trading)) ||
+        (selectedFarmers.size > 0 && !selectedFarmers.has(catalog.farmers.get(contract))) || !matchesAdvanced(contract))) return false;
+      if (!query || matchesContract(contract) || originalSearch(contract).includes(query)) return true;
       return systemColumns.some((column) => {
         const value = cellText(row, column);
         return value !== "—" && normalizeSearch(value).includes(query);
-      }) ? [row] : [];
+      });
     });
-  }, [report, allCandidates, matchesAdvanced, search, originalSearch, trading, farmers, catalog, accounts, distribution.drafts, rates, rowIds, onlySelected, context, volumeByRow, bankCredit]);
+  }, [candidateRows, search, originalSearch, trading, farmers, catalog, matchesAdvanced, onlySelected, inWorkspace]);
 
-  const sorted = useMemo(() => sort ? sortCandidates(candidates, columnById.get(sort.id), sort.direction) : candidates,
-    [candidates, columnById, sort]);
+  const sorted = useMemo(() => sort ? sortCandidates(candidates,
+    (inWorkspace ? workspaceColumnById : columnById).get(sort.id), sort.direction) : candidates,
+    [candidates, columnById, sort, inWorkspace]);
+  const volumes = useMemo(() => inWorkspace ? workspaceVolumes(candidateRows) : [], [candidateRows, inWorkspace]);
   const metrics = useMemo(() => {
     const totals = { available: 0, exact: 0, unlinked: 0, noPtax: 0 };
     for (const row of candidates) {
@@ -300,14 +374,15 @@ export default function Grl019() {
       if (cloudNeedsReload(error)) setCloud("error");
       throw new Error(`Não foi possível salvar a importação. ${cloudErrorMessage(error)}`);
     }
-    setPtaxOverrides(new Map());
-    clearSelection();
+    setManualDraft((current) => ({ ...current, selected: new Map(), ptaxOverrides: new Map(), showSelected: false }));
+    setManualPage(0);
   }
 
   function selectContract(contract: Grl019Contrato, checked: boolean) {
     const account = accounts.get(contract);
     if (checked && (account?.issue || selectionIssue(contract, account, context)
-      || (bankCredit && account?.companyKey !== bankCredit.scope))) return;
+      || (inWorkspace && (!bankCredit || staleCredit || !bankTrading ||
+        !eligibleBankContract(contract, account, bankCredit.scope) || tradingIssue(contract, bankTrading))))) return;
     if (confirming.current) return;
     if (!checked && selected.size === 1) {
       setShowSelected(false);
@@ -323,29 +398,42 @@ export default function Grl019() {
     });
   }
 
-  function startBankReconciliation(credit: BankEntry, reviewedRevision?: string) {
-    if (!canUseBankCredit(credit) || cloud !== "ready" || !storedImport?.keys || confirming.current
-      || (reviewedRevision !== undefined && reviewedRevision !== revision)) return;
-    if (bankCredit?.id !== credit.id || !selected.size) {
-      clearSelection();
-      setPtaxText("");
-      setPtaxOverrides(new Map());
-      setReference(amountInput(credit.availableCents));
-      setReceivedOn(credit.postedOn);
+  function applyBankChange(change: BankChange) {
+    if ("trading" in change) {
+      setBankTrading(change.trading);
+      setBankDraft((current) => ({ ...emptyDraft(), reference: current.reference }));
+    } else if ("credit" in change) {
+      const { credit, reviewedRevision } = change;
+      if (cloud !== "ready" || revision === null || !storedImport?.keys || !canUseBankCredit(credit)
+        || (reviewedRevision !== undefined && reviewedRevision !== revision)) return;
+      if (activeCredit?.id !== credit.id || creditRevision !== revision || credit.availableCents !== activeCredit.availableCents) {
+        setBankDraft({ ...emptyDraft(), reference: amountInput(credit.availableCents) });
+        setBankTrading("");
+        setBankSearch("");
+        focusBankTrading.current = true;
+      }
+      setBankCredit(credit);
+      setCreditRevision(revision);
+      setCreditNeedsReview(false);
+      setReviewedBankRevision(reviewedRevision);
+      setTab("workspace");
+    } else {
+      setBankCredit(null);
+      setBankDraft(emptyDraft());
+      setBankTrading("");
+      setBankSearch("");
+      setReviewedBankRevision(undefined);
+      setCreditNeedsReview(false);
     }
-    setBankCredit(credit);
-    setReviewedBankRevision(reviewedRevision);
-    setTab("contracts");
+    setBankPage(0);
   }
 
-  function clearBankCredit() {
-    setBankCredit(null);
-    setReviewedBankRevision(undefined);
-    clearSelection();
-    setReference("");
-    setReceivedOn(todayCuiaba());
-    setPtaxText("");
-    setPtaxOverrides(new Map());
+  function startBankReconciliation(credit: BankEntry, reviewedRevision?: string) {
+    if (confirming.current || exportingRef.current) return;
+    const change = { credit, reviewedRevision };
+    if (bankDraftDirty && (activeCredit?.id !== credit.id || creditRevision !== revision || activeCredit.availableCents !== credit.availableCents)) {
+      setQueuedBankChange(change);
+    } else applyBankChange(change);
   }
 
   async function associateManual(credit: BankEntry, payment: Reconciliation) {
@@ -357,7 +445,7 @@ export default function Grl019() {
     try {
       await linkManualOnServer(credit.id, payment.id, revision);
       await loadFromCloud();
-      if (bankCredit?.id === credit.id) clearBankCredit();
+      setBankRefresh((value) => value + 1);
     } catch (error) {
       if (cloudNeedsReload(error)) setCloud("error");
       throw error;
@@ -367,23 +455,30 @@ export default function Grl019() {
     }
   }
 
+  const canConfirm = distribution.canConfirm && !exceedsBankBalance && validReceivedOn && cloud === "ready" && !exporting
+    && (!inWorkspace || (!!bankCredit && !!bankTrading && !staleCredit));
+
   async function confirmReconciliation() {
-    if (!distribution.canConfirm || exceedsBankBalance || !validReceivedOn || confirming.current || exportingRef.current || cloud !== "ready" || referenciaCents === null ||
-      revision === null || !storedImport?.keys) return;
+    if (!canConfirm || confirming.current || exportingRef.current || referenciaCents === null || revision === null || !storedImport?.keys) return;
     confirming.current = true;
     setSaving(true);
     // Nova tentativa do mesmo pagamento reutiliza a id: o servidor não grava duas vezes.
     const distinctReceipt = !!bankCredit && reviewedBankRevision === revision;
     const signature = JSON.stringify([storedImport.id, revision, referenciaCents, receivedOn, bankCredit?.id, distinctReceipt, distribution.allocations]);
-    if (pendingPayment.current?.signature !== signature) pendingPayment.current = { signature, id: crypto.randomUUID() };
-    const draft = { id: pendingPayment.current.id, receivedCents: referenciaCents, allocations: distribution.allocations };
+    const mode = inWorkspace ? "bank" : "manual";
+    const previous = pendingPayments.current[mode];
+    const request = previous?.signature === signature ? previous : { signature, id: crypto.randomUUID() };
+    pendingPayments.current[mode] = request;
+    const draft = { id: request.id, receivedCents: referenciaCents, allocations: distribution.allocations };
     let confirmed: Awaited<ReturnType<typeof confirmOnServer>>;
     try {
       confirmed = await confirmOnServer(draft, storedImport.id, revision, receivedOn, bankCredit?.id, distinctReceipt);
     } catch (error) {
       if (cloudNeedsReload(error)) setCloud("error");
-      if (bankCredit && error && typeof error === "object" && "message" in error && error.message === "grl019_ofx_manual_review") {
-        setTab("bank");
+      const code = error && typeof error === "object" && "message" in error ? error.message : null;
+      if (bankCredit && (cloudNeedsReload(error) || code === "grl019_ofx_balance" || code === "grl019_ofx_unavailable" || code === "grl019_ofx_manual_review")) {
+        setCreditNeedsReview(true);
+        setBankRefresh((value) => value + 1);
       }
       toast({ title: "Conciliação não confirmada", description: cloudErrorMessage(error), variant: "destructive" });
       return;
@@ -391,15 +486,20 @@ export default function Grl019() {
       confirming.current = false;
       setSaving(false);
     }
-    pendingPayment.current = null;
+    delete pendingPayments.current[mode];
     const { revision: nextRevision, ...savedPayment } = confirmed;
     const payment: Reconciliation = { id: draft.id, receivedCents: draft.receivedCents, ...savedPayment };
     setHistory((current) => [...current.filter(({ id }) => id !== payment.id), payment]);
     setLastConfirmedId(payment.id);
     setRevision(nextRevision);
-    clearBankCredit();
-    if (bankCredit) setTab("bank");
-    else referenceInput.current?.focus();
+    if (bankCredit) applyBankChange({ clear: true });
+    else {
+      setManualDraft(emptyDraft());
+      setManualPage(0);
+      setReceivedOn(todayCuiaba());
+      setPtaxText("");
+      referenceInput.current?.focus();
+    }
     toast({ title: "Conciliação confirmada", description: `${formatCents(payment.receivedCents)} registrados no histórico.` });
   }
 
@@ -478,14 +578,50 @@ export default function Grl019() {
       remove: () => applyAdvanced({ ...advanced, min: "", max: "" }) },
   ].filter(({ value }) => !!value);
 
+  const identityColumn = bankPreferences.find(({ id }) => id === "workspace:identity") ?? workspaceDefaults[0];
+  const workspaceDisplayColumns = [
+    identityColumn,
+    ...bankPreferences.filter(({ id, pinned }) => id !== "workspace:identity" && pinned),
+    ...bankPreferences.filter(({ id, pinned }) => id !== "workspace:identity" && !pinned),
+  ].filter(({ id, visible }) => id === "workspace:identity" || visible || (selected.size > 0 && allocationColumnIds.some((forced) => id === forced)))
+    .map(({ id, pinned }) => ({ column: workspaceColumnById.get(id)!, pinned: id === "workspace:identity" || pinned }));
+  const contractTable = (compact: boolean) => <ContractsTable rows={sorted} columns={compact ? workspaceDisplayColumns : displayColumns}
+    page={page} onPageChange={setPage} sort={sort} onSort={(id) => {
+      setSort((current) => ({ id, direction: current?.id === id && current.direction === "asc" ? "desc" : "asc" }));
+      setPage(0);
+    }}
+    ptaxOverrides={ptaxOverrides} onSelect={selectContract}
+    onAmount={(contract, text) => setSelected((current) => current.has(contract) ? new Map(current).set(contract, text) : current)}
+    onPtax={(contract, text) => setPtaxOverrides((current) => new Map(current).set(contract, text))}
+    imported={!!report} compact={compact} editingDisabled={saving || (compact && staleCredit)}
+    sourceColumns={report?.columns} history={history} />;
+  const reconciliationBar = (credit?: BankEntry) => <ReconciliationBar count={selected.size} received={referenciaCents}
+    payer={context?.payer ?? null} assigned={distribution.assignedCents} difference={distribution.differenceCents}
+    issue={credit && staleCredit ? null : distribution.issue} canConfirm={canConfirm} busy={saving} onlySelected={onlySelected}
+    bank={credit && { original: credit.cents, available: credit.availableCents, volumes }}
+    onToggleSelected={() => { setShowSelected(!onlySelected); setPage(0); }}
+    onClear={clearSelection} onConfirm={confirmReconciliation} />;
+  const bankProps = {
+    history, revision, historyReady: cloud === "ready", historyLoading: cloud === "loading", busy: saving || exporting, onReload: loadFromCloud,
+    canStart: !!storedImport?.keys, onStart: startBankReconciliation, onAssociate: associateManual, refreshToken: bankRefresh,
+    onStatementChange: (entryId?: string) => {
+      if (activeCredit && (!entryId || activeCredit.id === entryId)) setCreditNeedsReview(true);
+    },
+  };
+  const receiptAmount = (workspace: boolean) => <ReceiptAmount id={workspace ? "grl019-bank-amount" : "grl019-reference"}
+    label={workspace ? "Valor a conciliar (R$)" : "Valor recebido (R$)"} value={reference}
+    inputRef={workspace ? undefined : referenceInput} error={referenceError}
+    disabled={!report || saving || (workspace && (!bankCredit || staleCredit))}
+    onChange={(value) => { if (value !== reference) { setReference(value); setPage(0); } }} />;
+
   return (
     <Tabs value={tab} onValueChange={(value) => {
         if (value === "bank") setBankVisited(true);
         setTab(value);
-      }} className="min-h-screen bg-background">
-      <AnalysisExitGuard active={!!(importOpen || reference || ptaxText || selected.size || saving)} />
-      <header className="border-b bg-card">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-x-6 gap-y-2 px-4 py-3 sm:px-6">
+      }} className={cn("flex min-h-screen flex-col bg-background", inWorkspace && "lg:h-dvh lg:min-h-0")}>
+      <AnalysisExitGuard active={!!(importOpen || manualDraft.reference || ptaxText || manualDraft.selected.size || bankDraftDirty || saving)} />
+      <header className="shrink-0 border-b bg-card">
+        <div className={cn("mx-auto flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-4 py-3 sm:px-6", !inWorkspace && "max-w-[1440px]")}>
           <div className="min-w-0 flex-1 basis-[23rem]">
             <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Conciliação Bancária — GRL019</h1>
             {tab === "contracts" && (report && storedImport ? (
@@ -501,7 +637,7 @@ export default function Grl019() {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <BackToModules />
-            {tab === "contracts" && <>
+            {tab !== "bank" && <>
               <SessionHistory history={history} disabled={cloud !== "ready" || saving} exporting={exporting}
                 onExport={exportReconciliations} onUndo={async (id) => {
                 try {
@@ -519,36 +655,79 @@ export default function Grl019() {
             </>}
           </div>
         </div>
-        <div className="mx-auto max-w-[1440px] px-4 pb-2 sm:px-6">
+        <div className={cn("mx-auto px-4 pb-2 sm:px-6", !inWorkspace && "max-w-[1440px]")}>
           <TabsList aria-label="Áreas do GRL019">
+            <TabsTrigger value="workspace">Conciliação</TabsTrigger>
             <TabsTrigger value="contracts">Contratos</TabsTrigger>
-            <TabsTrigger value="bank">Extrato bancário</TabsTrigger>
+            <TabsTrigger value="bank">Extrato completo</TabsTrigger>
           </TabsList>
         </div>
       </header>
 
-      <TabsContent value="bank" forceMount className="mx-auto max-w-[1440px] px-4 py-3 data-[state=inactive]:hidden sm:px-6">
-        {bankVisited && <BankStatement active={tab === "bank"} history={history} revision={revision}
-          historyReady={cloud === "ready"} busy={saving || exporting} onReload={loadFromCloud}
-          canStart={!!storedImport?.keys && (!selected.size || !!bankCredit)}
-          onStart={startBankReconciliation} onAssociate={associateManual} />}
+      <TabsContent value="workspace" forceMount hidden={!inWorkspace}
+        className="mt-0 min-h-0 flex-1 data-[state=active]:flex data-[state=active]:flex-col">
+        <main className="grid min-h-0 flex-1 gap-3 p-3 lg:grid-cols-[minmax(19rem,3fr)_minmax(0,7fr)]">
+          <BankStatement {...bankProps} queue active={inWorkspace} selectedId={activeCredit?.id} selectedTrading={bankTrading} />
+          {inWorkspace && <Card className="flex min-h-0 min-w-0 flex-col">
+            <div className="shrink-0 space-y-2 border-b p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h2 className="font-semibold">Contratos elegíveis</h2>
+                  {bankCredit && <p className="break-words text-xs text-muted-foreground" title={bankCredit.memo}>
+                    <strong className="text-foreground">{bankCredit.memo}</strong> · {bankCompanyLabel(bankCredit)} · {bankCredit.account}
+                    {" · "}<time dateTime={bankCredit.postedOn}>{displayCivil(bankCredit.postedOn)}</time>
+                  </p>}
+                </div>
+                {bankCredit && <Button variant="ghost" size="icon" aria-label="Cancelar uso do crédito" title="Cancelar uso do crédito"
+                  disabled={saving} onClick={() => bankDraftDirty ? setQueuedBankChange({ clear: true }) : applyBankChange({ clear: true })}>
+                  <X aria-hidden="true" />
+                </Button>}
+              </div>
+              {bankCredit && <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-[minmax(10rem,1fr)_minmax(10rem,1fr)_minmax(9rem,.65fr)_auto]">
+                <FilterMultiSelect id="grl019-work-trading" label="Trading pagadora" single placeholder="Selecione a trading"
+                  triggerRef={bankTradingInput} options={bankTradingOptions}
+                  value={bankTrading ? [bankTrading] : []} disabled={saving || staleCredit} onChange={([value = ""]) => {
+                    if (value === bankTrading) return;
+                    if (bankDraft.selected.size || bankDraft.ptaxOverrides.size) setQueuedBankChange({ trading: value });
+                    else applyBankChange({ trading: value });
+                  }} />
+                <div className="min-w-0 space-y-1.5">
+                  <Label htmlFor="grl019-work-search">Pesquisar contratos</Label>
+                  <Input id="grl019-work-search" placeholder="Contrato cliente, MX ou agricultor" value={bankSearch} disabled={!bankTrading}
+                    onChange={(event) => { setBankSearch(event.target.value); setBankPage(0); }} />
+                </div>
+                {receiptAmount(true)}
+                <div className="self-end">
+                  <ColumnDialog columns={workspaceColumns} preferences={bankPreferences} defaults={workspaceDefaults}
+                    disabled={!bankTrading} selectionActive={selected.size > 0} onSave={(next) => {
+                      setBankPreferences(next);
+                      try { localStorage.setItem(workspacePreferenceKey, JSON.stringify(next)); } catch { /* preferências desta sessão */ }
+                      if (bankSort && !next.some(({ id, visible }) => id === bankSort.id && visible)) setBankSort(null);
+                    }} />
+                </div>
+              </div>}
+              {(staleCredit || cloud === "error") && <p role="alert" className="text-sm text-destructive">
+                {cloud === "error" ? "Atualize os dados salvos para continuar." : "Confira novamente o recebimento na fila antes de confirmar."}
+              </p>}
+            </div>
+            {cloud === "loading" ? <p role="status" className="p-4 text-sm text-muted-foreground">Carregando o cadastro…</p>
+              : !storedImport?.keys ? <p className="p-4 text-sm text-muted-foreground">Importe um GRL019 válido para consultar contratos elegíveis.</p>
+              : !bankCredit ? <p className="p-4 text-sm text-muted-foreground">Selecione um recebimento para começar.</p>
+              : !bankTrading ? <p className="p-4 text-sm text-muted-foreground">{bankTradingOptions.length
+                ? "Selecione a trading pagadora para consultar os contratos."
+                : "Nenhum contrato com saldo e trading válida nesta cooperativa."}</p>
+              : contractTable(true)}
+          </Card>}
+        </main>
+        {bankCredit && reconciliationBar(bankCredit)}
       </TabsContent>
-      <TabsContent value="contracts" forceMount className="data-[state=inactive]:hidden">
+      <TabsContent value="bank" forceMount hidden={tab !== "bank"} className="mx-auto w-full max-w-[1440px] px-4 py-3 sm:px-6">
+        {bankVisited && <BankStatement {...bankProps} active={tab === "bank"} />}
+      </TabsContent>
+      <TabsContent value="contracts">
       <main className={cn("mx-auto max-w-[1440px] space-y-3 px-4 py-4 sm:px-6",
         selected.size > 0 && "pb-60 md:pb-40")}>
 
-        {bankCredit && <Card className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
-          <div className="min-w-0">
-            <p className="font-semibold">Extrato OFX · {bankCompanyLabel(bankCredit)} · {bankCredit.account}</p>
-            <p className="break-words text-muted-foreground">
-              {displayCivil(bankCredit.postedOn)} · {formatCents(bankCredit.availableCents)} disponíveis · {bankCredit.memo} · FITID {bankCredit.fitid}
-              {bankCredit.reference && ` · Ref. ${bankCredit.reference}`}
-            </p>
-          </div>
-          <Button variant="ghost" size="sm" disabled={saving} onClick={() => { clearBankCredit(); setTab("bank"); }}>
-            <X aria-hidden="true" />Cancelar uso do crédito
-          </Button>
-        </Card>}
         {lastConfirmed && (
           <Card className="flex flex-wrap items-center justify-between gap-2 p-3 shadow-sm">
             <span className="text-sm">Última conciliação confirmada · {formatCents(lastConfirmed.receivedCents)}</span>
@@ -598,54 +777,10 @@ export default function Grl019() {
             <section aria-labelledby="receipt-title" className="min-w-0 space-y-2.5 border-t bg-muted/30 p-3 sm:px-4 lg:border-t-0">
               <h2 id="receipt-title" className="flex min-h-10 items-center text-sm font-semibold">Dados do recebimento</h2>
               <div className="grid grid-cols-2 gap-3">
-                <div className="min-w-0 space-y-1.5">
-                  <Label htmlFor="grl019-reference">Valor recebido (R$)</Label>
-                  <Input id="grl019-reference" ref={referenceInput} inputMode="decimal" placeholder="R$ 0,00" value={reference} disabled={!report}
-                    aria-invalid={invalidReceived || exceedsBankBalance} aria-describedby={invalidReceived || exceedsBankBalance ? "grl019-reference-error" : undefined}
-                    onBlur={() => setReference((value) => normalizeAmountText(value.endsWith(",") ? value.slice(0, -1) : value))}
-                    onChange={(event) => {
-                      const input = event.currentTarget;
-                      const original = input.value;
-                      const position = input.selectionStart ?? original.length;
-                      // Teclados numéricos podem emitir ponto como separador decimal.
-                      const typedDot = position > 0 && original[position - 1] === "." &&
-                        ((event.nativeEvent as InputEvent).data === "." ||
-                          original === reference.slice(0, position - 1) + "." + reference.slice(position - 1));
-                      const draft = typedDot ? original.slice(0, position - 1) + "," + original.slice(position) : original;
-                      const formatted = formatAmountDraft(draft, reference);
-                      if (formatted !== original) {
-                        const caret = amountDraftCaret(draft, formatted, position);
-                        input.value = formatted;
-                        input.setSelectionRange(caret, caret);
-                      }
-                      setReference(formatted);
-                      setPage(0);
-                    }}
-                    onPaste={(event) => {
-                      // Colagem de um valor completo: conserva o parser monetário já homologado.
-                      const input = event.currentTarget;
-                      const start = input.selectionStart ?? 0;
-                      const end = input.selectionEnd ?? input.value.length;
-                      const pasted = event.clipboardData.getData("text");
-                      if (start !== 0 || end !== input.value.length) {
-                        // Em edição parcial, aceita dígitos/vírgula; formatos completos exigem substituir o campo.
-                        if (!/^[\d,]+$/.test(pasted)) event.preventDefault();
-                        return;
-                      }
-                      event.preventDefault();
-                      const formatted = normalizeAmountText(pasted);
-                      input.value = formatted;
-                      input.setSelectionRange(formatted.length, formatted.length);
-                      setReference(formatted);
-                      setPage(0);
-                    }} />
-                  {(invalidReceived || exceedsBankBalance) && <p id="grl019-reference-error" className="text-xs text-destructive">
-                    {exceedsBankBalance ? "O valor excede o saldo do crédito bancário." : "Informe um valor positivo com até duas casas decimais."}
-                  </p>}
-                </div>
+                {receiptAmount(false)}
                 <div className="min-w-0 space-y-1.5">
                   <Label htmlFor="grl019-received-on">Recebimento bancário</Label>
-                  <Input id="grl019-received-on" type="date" value={receivedOn} readOnly={!!bankCredit} disabled={!report || saving}
+                  <Input id="grl019-received-on" type="date" value={receivedOn} disabled={!report || saving}
                     aria-invalid={!validReceivedOn} required onChange={(event) => setReceivedOn(event.target.value)} />
                 </div>
                 <div className="min-w-0 space-y-1.5">
@@ -693,24 +828,23 @@ export default function Grl019() {
               <ColumnDialog columns={columns} preferences={preferences} disabled={!report} selectionActive={selected.size > 0} onSave={savePreferences} />
             </div>
           </div>
-          <ContractsTable rows={sorted} columns={displayColumns} page={page} onPageChange={setPage} sort={sort}
-            onSort={(id) => {
-              if (!report) return;
-              setSort((current) => ({ id, direction: current?.id === id && current.direction === "asc" ? "desc" : "asc" }));
-              setPage(0);
-            }}
-            ptaxOverrides={ptaxOverrides} onSelect={selectContract}
-            onAmount={(contract, text) => setSelected((current) => current.has(contract) ? new Map(current).set(contract, text) : current)}
-            onPtax={(contract, text) => setPtaxOverrides((current) => new Map(current).set(contract, text))}
-            imported={!!report} />
+          {contractTable(false)}
         </Card>
       </main>
-      {tab === "contracts" && selected.size > 0 && <ReconciliationBar count={selected.size} received={referenciaCents}
-        payer={context?.payer ?? null} assigned={distribution.assignedCents} difference={distribution.differenceCents} issue={distribution.issue}
-        canConfirm={distribution.canConfirm && !exceedsBankBalance && validReceivedOn && cloud === "ready" && !exporting} busy={saving} onlySelected={onlySelected}
-        onToggleSelected={() => { setShowSelected(!onlySelected); setPage(0); }}
-        onClear={clearSelection} onConfirm={confirmReconciliation} />}
+      {tab === "contracts" && selected.size > 0 && reconciliationBar()}
       </TabsContent>
+      <AlertDialog open={!!queuedBankChange} onOpenChange={(open) => { if (!open) setQueuedBankChange(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Descartar distribuição?</AlertDialogTitle>
+            <AlertDialogDescription>Os valores e as taxas desta distribuição serão descartados. O histórico de conciliações permanecerá disponível.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Manter rascunho</AlertDialogCancel>
+            <AlertDialogAction onClick={() => { if (queuedBankChange) applyBankChange(queuedBankChange); }}>Descartar e continuar</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </Tabs>
   );
 }

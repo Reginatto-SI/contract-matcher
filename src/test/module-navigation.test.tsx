@@ -8,6 +8,10 @@ import { GRL019_LAYOUT } from "@/lib/grl019/layout";
 
 // O acesso por senha e o servidor ficam simulados: o teste não chama o backend real.
 vi.mock("@/components/grl019/TeamGate", () => ({ TeamGate: ({ children }: { children: unknown }) => children }));
+vi.mock("@/lib/grl019/ofx-store", async (original) => ({
+  ...await original<typeof import("@/lib/grl019/ofx-store")>(),
+  bankContext: async () => ({ accounts: [] }), listBankEntries: async () => ({ rows: [], total: 0 }),
+}));
 vi.mock("@/lib/grl019/history-store", () => ({
   cloudErrorMessage: () => "Falha simulada.",
   cloudNeedsReload: () => false,
@@ -82,6 +86,9 @@ it("abre os módulos pela Central e protege os dados temporários ao sair", asyn
   const bank = screen.getByRole("link", { name: /Acessar módulo.*GRL019/ });
   expect(bank).toHaveAttribute("href", "/grl019");
   fireEvent.click(bank);
+  const workspaceTab = await screen.findByRole("tab", { name: "Conciliação" });
+  expect(workspaceTab).toHaveAttribute("aria-selected", "true");
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "Contratos" }), { button: 0, ctrlKey: false });
   await waitFor(() => expect(screen.getByRole("button", { name: "Importar GRL019" })).toBeEnabled());
   const report = spreadsheet("recebimentos.xlsx", [
     [], [], [], [], [], [],
