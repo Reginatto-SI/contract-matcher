@@ -68,6 +68,21 @@ export const grl019Contracts = pgTable("grl019_contratos", {
   teamRead("Equipe le contratos"),
 ]).enableRLS();
 
+export const grl019PendingContracts = pgTable("grl019_pendencias", {
+  key: text("key").primaryKey(),
+  number: text("contract_number").notNull(),
+  companyCode: text("company_code").notNull(),
+  companyName: text("company_name").notNull(),
+  sourceImportId: uuid("source_import_id").notNull(),
+  sourcePosition: integer("source_position").notNull(),
+  sourceRow: jsonb("source_row"),
+  reason: text("reason").notNull(),
+}, (table) => [
+  index("grl019_pendencias_source_idx").on(table.sourceImportId),
+  index("grl019_pendencias_number_idx").on(table.number),
+  teamRead("Equipe le pendencias"),
+]).enableRLS();
+
 export const grl019Reconciliations = pgTable("grl019_conciliacoes", {
   id: text("id").primaryKey(),
   confirmedAt: date("confirmed_at").notNull().defaultNow(),

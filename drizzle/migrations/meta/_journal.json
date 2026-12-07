@@ -29,6 +29,13 @@
       "when": 1796646459212,
       "tag": "0003_grl019_cadastro_consolidado",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796647501759,
+      "tag": "0004_grl019_referencias_pendencias",
+      "breakpoints": true
     }
   ]
 }

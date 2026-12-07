@@ -8,7 +8,7 @@ import { sanitizePreferences, type ColumnPreference } from "./table-view";
 /** Persistência do GRL019 no Lovable Cloud. Gravações financeiras só passam pelas funções do servidor. */
 
 const serverMessages: Record<string, string> = {
-  grl019_catalog_upgrade: "O GRL019 precisa da migration 0003 para importar no cadastro consolidado.",
+  grl019_catalog_upgrade: "O GRL019 precisa da migration 0004 para preservar referências comerciais e pendências.",
   grl019_forbidden: "Sessão da equipe expirada. Entre novamente com a senha.",
   grl019_insufficient_balance: "O saldo de um dos contratos mudou e não comporta este valor. Atualize a página e revise.",
   grl019_total_mismatch: "A distribuição não corresponde ao valor recebido.",
@@ -235,7 +235,7 @@ async function loadLatestImport(id: string | null, catalogVersion?: number): Pro
   const report = data.report ? decodeReport(data.report) : null;
   if (!report) throw new Error("grl019_history_incomplete");
   const latest = { id: data.id, report, importedAt: data.imported_at, keys: parseImportKeys(data.contract_keys, report) };
-  return catalogVersion === 6 && latest.keys ? loadCatalog(latest) : latest;
+  return (catalogVersion === 6 || catalogVersion === 7) && latest.keys ? loadCatalog(latest, catalogVersion) : latest;
 }
 
 interface CatalogSource {
@@ -250,12 +250,26 @@ interface CatalogRow {
   source_row: unknown;
   source_current: boolean;
   company_code: string | null;
-  updated_at: string;
+  updated_at: string | null;
+  client_contract?: string | null;
+  client_contract_carried?: boolean | null;
+  source_position?: number | null;
+  reason?: string | null;
 }
 
-async function loadCatalog(latest: StoredImport): Promise<StoredImport> {
+const pendingReasons: Record<string, string> = {
+  identity: "Identificação do contrato ou da cooperativa incompleta.",
+  duplicate: "Contrato duplicado na extração da cooperativa.",
+  trading: "Trading vinculada ausente ou inválida.",
+  currency: "Moeda do contrato não reconhecida.",
+  amount: "Valor de negociação inválido para conciliação.",
+  conflict: "Conflito de identificação ou divergência com o cadastro financeiro.",
+};
+
+async function loadCatalog(latest: StoredImport, catalogVersion: number): Promise<StoredImport> {
   if (!latest.keys) throw new Error("grl019_history_incomplete");
   const keys = [...latest.keys];
+  const latestPending = new Set<number>();
   const report = { ...latest.report, columns: [...latest.report.columns], contratos: [...latest.report.contratos] };
   const positions = new Map(keys.flatMap((key, index) => key ? [[key, index] as const] : []));
   const header = (value: string) => value.normalize("NFC").trim().replace(/\s+/g, " ").toUpperCase();
@@ -276,12 +290,33 @@ async function loadCatalog(latest: StoredImport): Promise<StoredImport> {
       seen.add(entry.key);
       const source = page.sources[entry.source_import_id];
       if (!Array.isArray(source?.report_columns)) throw new Error("grl019_history_incomplete");
-      const origem = { arquivo: source.arquivo, importadoEm: source.imported_at, atualizadoEm: entry.updated_at,
-        desatualizado: !entry.source_current };
+      const pendencia = entry.reason ? {
+        motivo: pendingReasons[entry.reason] ?? pendingReasons.conflict,
+        arquivo: source.arquivo, importadoEm: source.imported_at,
+      } : undefined;
+      const origem = { arquivo: source.arquivo, importadoEm: source.imported_at,
+        atualizadoEm: entry.updated_at ?? source.imported_at, desatualizado: !entry.source_current };
+      const withCatalog = (row: Grl019Contrato) => ({
+        ...row, codigoCooperativa: entry.company_code ?? undefined,
+        contratoCliente: entry.client_contract ?? row.contratoCliente,
+        contratoClienteHerdado: entry.client_contract_carried === true,
+        origem: pendencia ? undefined : origem, pendencia,
+      });
+
       const index = positions.get(entry.key);
       if (entry.source_import_id === latest.id) {
-        if (index === undefined) throw new Error("grl019_history_incomplete");
-        report.contratos[index] = { ...report.contratos[index], codigoCooperativa: entry.company_code ?? undefined, origem };
+        if (pendencia) {
+          const position = entry.source_position;
+          if (typeof position !== "number" || !Number.isSafeInteger(position) || position < 0 ||
+            position >= latest.report.contratos.length || keys[position] || latestPending.has(position)) {
+            throw new Error("grl019_history_incomplete");
+          }
+          latestPending.add(position);
+          report.contratos[position] = withCatalog(report.contratos[position]);
+        } else {
+          if (index === undefined) throw new Error("grl019_history_incomplete");
+          report.contratos[index] = withCatalog(report.contratos[index]);
+        }
         continue;
       }
       if (!entry.source_row || typeof entry.source_row !== "object" || index !== undefined) {
@@ -312,8 +347,8 @@ async function loadCatalog(latest: StoredImport): Promise<StoredImport> {
         const formatted = row.formattedIds?.[column.key];
         if (formatted !== undefined) formattedIds[target.key] = formatted;
       }
-      report.contratos.push({ ...row, original, formattedIds, codigoCooperativa: entry.company_code ?? undefined, origem });
-      keys.push(entry.key);
+      report.contratos.push(withCatalog({ ...row, original, formattedIds }));
+      keys.push(pendencia ? null : entry.key);
     }
     if (page.rows.length < 200) break;
     after = page.rows[page.rows.length - 1].key;
@@ -325,21 +360,27 @@ async function loadCatalog(latest: StoredImport): Promise<StoredImport> {
     code: identifier(row.codigoCooperativa || String(companyKey ? row.original[companyKey] ?? "" : "")),
     name: header(row.empresa),
   });
-  const registered = new Map<string, ReturnType<typeof scope>[]>();
+  const registered = new Map<string, (ReturnType<typeof scope> & { row: Grl019Contrato })[]>();
   report.contratos.forEach((row, index) => {
     if (!keys[index]) return;
     const mx = identifier(row.contrato);
     const scopes = registered.get(mx) ?? [];
-    scopes.push(scope(row));
+    scopes.push({ ...scope(row), row });
     registered.set(mx, scopes);
   });
   const rows = report.contratos.flatMap((row, index) => {
     const key = keys[index];
     if (key) return [{ row, key }];
     const { code, name } = scope(row);
-    const exists = registered.get(identifier(row.contrato))?.some((other) =>
-      code && other.code ? code === other.code : !!name && name === other.name);
-    return exists ? [] : [{ row, key }];
+    if (catalogVersion === 7 && !row.pendencia) return [];
+    const matches = registered.get(identifier(row.contrato))?.filter((other) =>
+      code && other.code ? code === other.code : !!name && name === other.name) ?? [];
+    if (catalogVersion === 7 && row.pendencia && matches.length === 1 &&
+      matches[0].row.origem?.desatualizado && !matches[0].row.pendencia) {
+      matches[0].row.pendencia = row.pendencia;
+      return [];
+    }
+    return catalogVersion === 6 && matches.length > 0 ? [] : [{ row, key }];
   });
   return { ...latest, report: { ...report, contratos: rows.map(({ row }) => row) }, keys: rows.map(({ key }) => key) };
 }
@@ -347,7 +388,7 @@ async function loadCatalog(latest: StoredImport): Promise<StoredImport> {
 export async function saveImport(report: Grl019Report, previousId: string | null, revision: string) {
   const previous = cached;
   const epoch = cacheEpoch;
-  if (previous && previous.catalogVersion !== 6) throw new Error("grl019_catalog_upgrade");
+  if (previous && previous.catalogVersion !== 7) throw new Error("grl019_catalog_upgrade");
   const id = crypto.randomUUID();
   const { data, error } = await supabase.rpc("grl019_registrar_importacao", {
     p_id: id, p_arquivo: report.arquivo, p_total: report.totalArquivo,
@@ -361,7 +402,7 @@ export async function saveImport(report: Grl019Report, previousId: string | null
     revision: requireRevision(saved.revision) };
   if (saved.consolidated) {
     try {
-      const consolidated = await loadCatalog(latest);
+      const consolidated = await loadCatalog(latest, 7);
       const state = await readCloudState();
       if (state.importId !== id || state.revision !== latest.revision || (previous && (state.sessionId !== previous.sessionId || cacheEpoch !== epoch))) {
         throw new Error("grl019_history_changed");

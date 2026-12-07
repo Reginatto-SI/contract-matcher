@@ -183,6 +183,14 @@ export default function Grl019() {
     const local = makeAccounts(report?.contratos ?? [], history, report?.columns, storedImport?.keys ?? undefined);
     report?.contratos.forEach((contract, index) => {
       const account = local.get(contract)!;
+      if (contract.pendencia) {
+        account.issue = contract.pendencia.motivo;
+        if (!storedImport?.keys?.[index]) {
+          account.balance = null;
+          account.snapshot = null;
+          account.paid = 0;
+        }
+      }
       if (contract.origem?.desatualizado) account.issue ??= "Contrato desatualizado. Reimporte um registro válido da cooperativa.";
       if (!storedImport?.keys?.[index]) account.issue ??= "Contrato indisponível no cadastro vigente.";
     });

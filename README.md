@@ -32,7 +32,7 @@ O GRL019 guarda no Lovable Cloud o cadastro consolidado de contratos por coopera
 
 No GRL019, **Histórico** e **Importar GRL019** ficam no cabeçalho. Combine **Trading / Armazém vinculado**, **Agricultor / Razão social** e pesquisa global com as abas **Contratos**, **Período** e **Financeiro** em **Mais filtros**. A ação **Limpar filtros** mantém a seleção de contratos, a distribuição, o valor recebido e a PTAX.
 
-A Central e o GRL053 têm acesso direto. O GRL019 pede apenas a senha única da equipe, validada no servidor. O procedimento de rotação da Fase 3 revoga a geração anterior antes de um novo login. A Fase 06 depende da migration 0002, da versão de `team-login` compatível com sessões atestadas e da migration incremental 0003. A implantação e a homologação no Lovable Cloud seguem pendentes.
+A Central e o GRL053 têm acesso direto. O GRL019 pede apenas a senha única da equipe, validada no servidor. O procedimento de rotação da Fase 3 revoga a geração anterior antes de um novo login. A Fase 06 depende da migration 0002, da versão de `team-login` compatível com sessões atestadas e da migrations incrementais 0003 e 0004. A implantação e a homologação no Lovable Cloud seguem pendentes.
 
 ### Evolução planejada do GRL019 (07/12/2026)
 
@@ -45,9 +45,9 @@ O [PRD-06, seção 13](docs/PRD/PRD-06%20%E2%80%94%20Concilia%C3%A7%C3%A3o%20Ban
 | 08 | Planejada. Importação OFX, contas por cooperativa, lançamentos normalizados e prevenção de duplicidades |
 | 09 | Planejada. Conciliação humana assistida por extrato, distribuição, estornos e exportação integrada |
 
-No GRL019, a coluna **Cooperativa** vem de EMPRESA. O filtro pesquisável fica em **Mais filtros → Contratos** e aceita nome ou código. **Contrato cliente** aparece por padrão, pode ficar vazio e preserva zeros à esquerda. Clique no número do contrato MX para consultar o contrato cliente e a origem. O histórico e o Excel mostram o identificador comercial registrado na confirmação, quando disponível.
+No GRL019, a coluna **Cooperativa** vem de EMPRESA. O filtro pesquisável fica em **Mais filtros → Contratos** e aceita nome ou código. **Contrato cliente** aparece por padrão, pode ficar vazio e preserva zeros à esquerda. Clique no número do contrato MX para consultar o contrato cliente e a origem. Uma extração de 58 colunas mantém o último contrato cliente conhecido e o detalhe indica que a extração veio sem essa coluna. Se o cabeçalho existir, uma célula vazia limpa o campo do cadastro. O histórico e o Excel usam o identificador registrado em cada confirmação.
 
-Uma importação atualiza os contratos válidos da extração e mantém os das demais cooperativas. Na cooperativa presente no arquivo, contratos ausentes ou conflitantes continuam consultáveis com o saldo registrado e ficam bloqueados para novas confirmações até uma reimportação válida. A conciliação continua limitada a uma cooperativa e uma trading por recebimento.
+Uma importação atualiza os contratos válidos da extração e mantém os das demais cooperativas. Na cooperativa presente no arquivo, contratos ausentes ou conflitantes continuam consultáveis com o saldo registrado e ficam bloqueados para novas confirmações até uma reimportação válida. Pendências como duplicidade e trading ausente permanecem consultáveis com origem e motivo até uma reimportação válida da mesma identidade. A conciliação continua limitada a uma cooperativa e uma trading por recebimento.
 
 ---
 
@@ -261,4 +261,4 @@ npm run test
 
 ### Validação local da persistência GRL019
 
-Execute `node scripts/test-grl019-db.mjs` com Docker disponível. O script cria um PostgreSQL 17 descartável, sem rede, aplica as migrations e valida regras financeiras e permissões com dados sintéticos. O Drizzle mantém a declaração de tabelas em `drizzle/schema.ts`. Funções, privilégios e transições de dados ficam no SQL incremental. Os snapshots vazios de 0000 e 0001 são preservados como histórico. O snapshot 0003 representa o esquema consolidado usado para gerar migrations futuras. A migration 0003 promove apenas contratos aprovados do relatório vigente na 0002. Registros legados sem chaves aprovadas exigem reimportação para entrar no cadastro operacional.
+Execute `node scripts/test-grl019-db.mjs` com Docker disponível. O script cria um PostgreSQL 17 descartável, sem rede, aplica as migrations e valida regras financeiras e permissões com dados sintéticos. O Drizzle mantém a declaração de tabelas em `drizzle/schema.ts`. Funções, privilégios e transições de dados ficam no SQL incremental. Os snapshots vazios de 0000 e 0001 são preservados como histórico. O snapshot 0004 representa o esquema consolidado com a tabela de pendências. A migration 0003 promove apenas contratos aprovados do relatório vigente na 0002. Registros legados sem chaves aprovadas exigem reimportação para entrar no cadastro operacional.

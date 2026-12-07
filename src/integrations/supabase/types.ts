@@ -181,6 +181,39 @@ export type Database = {
         }
         Relationships: []
       }
+      grl019_pendencias: {
+        Row: {
+          company_code: string
+          company_name: string
+          contract_number: string
+          key: string
+          reason: string
+          source_import_id: string
+          source_position: number
+          source_row: Json | null
+        }
+        Insert: {
+          company_code: string
+          company_name: string
+          contract_number: string
+          key: string
+          reason: string
+          source_import_id: string
+          source_position: number
+          source_row?: Json | null
+        }
+        Update: {
+          company_code?: string
+          company_name?: string
+          contract_number?: string
+          key?: string
+          reason?: string
+          source_import_id?: string
+          source_position?: number
+          source_row?: Json | null
+        }
+        Relationships: []
+      }
       grl019_preferencias: {
         Row: {
           columns: NonNullable<Json>

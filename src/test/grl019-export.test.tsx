@@ -53,6 +53,20 @@ it("grava e lê uma única conciliação confirmada, com valores numéricos e id
   expect(xml("/xl/styles.xml")).toContain('fgColor rgb="FFDCE8F4"');
 });
 
+it("exporta o contrato cliente textual gravado na confirmação após recarregar o histórico", () => {
+  const withReference = { ...demoHistory[0], allocations: demoHistory[0].allocations.map((allocation) => ({
+    ...allocation, contract: { ...allocation.contract, clientContract: "000448", clientContractCarried: true },
+  })) };
+  const cleared = { ...withReference, id: "DEMO-VAZIO", allocations: withReference.allocations.map((allocation) => ({
+    ...allocation, contract: { ...allocation.contract, clientContract: "", clientContractCarried: undefined },
+  })) };
+  const reloaded: Reconciliation[] = JSON.parse(JSON.stringify([withReference, cleared]));
+  const { book } = openWorkbook(reloaded, [withReference.id, cleared.id], demoCurrentImport);
+  const detail = book.Sheets[book.SheetNames[1]];
+  expect(detail.L6).toMatchObject({ t: "s", v: "000448" });
+  expect(detail.L8?.v ?? "").toBe("");
+});
+
 it("consolida parcelas BRL e USD, preserva PTAX anteriores e separa cooperativas e tradings", () => {
   const before = structuredClone(demoHistory);
   const { book } = openWorkbook(demoHistory, [...demoSelection, "DEMO-001"]);

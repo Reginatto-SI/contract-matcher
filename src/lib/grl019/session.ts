@@ -9,6 +9,7 @@ export interface ContractSnapshot {
   key: string;
   contract: string;
   clientContract?: string;
+  clientContractCarried?: boolean;
   company: string;
   companyCode: string;
   identity: string;

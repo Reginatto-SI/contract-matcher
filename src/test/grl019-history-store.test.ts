@@ -175,3 +175,38 @@ it("restaura o cadastro de vários arquivos, conserva a origem e evita duplicar 
       origem: { desatualizado: true, arquivo: "A.xlsx", importadoEm: "2026-12-06", atualizadoEm: "2026-12-05" } },
   ]);
 });
+
+it("recarrega a referência oficial e o motivo da pendência com a chave financeira separada", async () => {
+  const column = (key: string) => ({ id: key, label: key, key, date: false, date1904: false });
+  const row = (mx: string, code: string) => ({
+    CONTRATO: mx, EMPRESA: `Cooperativa ${code}`, "COD.EMPRESA": code, "TP FATURAMENTO": "RECEBIMENTO",
+  });
+  const current = { arquivo: "B.xlsx", columns: Object.keys(row("100", "2")).map(column),
+    ...parseGrl019([row("100", "2"), row("101", "2"), row("101", "2")]) };
+  const archived = parseGrl019([row("100", "1")]).contratos[0];
+  mockHistory("complete", { id: "latest", imported_at: "2026-12-07", report: JSON.stringify(current), contract_keys: { b: 0 } });
+  rpc.mockImplementation(async (name) => {
+    if (name === "grl019_data_revision") return { data: { ...state("10", "latest").data, catalogVersion: 7 }, error: null };
+    expect(name).toBe("grl019_catalog_page");
+    return { error: null, data: {
+      rows: [
+        { key: "b", source_import_id: "latest", source_current: true, company_code: "2", updated_at: "2026-12-07",
+          source_row: null, client_contract: "000448", client_contract_carried: true },
+        { key: "pending:A", source_import_id: "older", company_code: "1", source_row: archived, reason: "trading" },
+        { key: "pending:B", source_import_id: "latest", company_code: "2", source_position: 1, reason: "duplicate" },
+      ],
+      sources: {
+        older: { arquivo: "A.xlsx", imported_at: "2026-12-06", report_columns: current.columns },
+        latest: { arquivo: "B.xlsx", imported_at: "2026-12-07", report_columns: current.columns },
+      },
+    } };
+  });
+
+  const latest = (await loadCloudData()).latest;
+  expect(latest?.keys).toEqual(["b", null, null]);
+  expect(latest?.report.contratos).toMatchObject([
+    { empresa: "Cooperativa 2", contratoCliente: "000448", contratoClienteHerdado: true },
+    { contrato: "101", pendencia: { arquivo: "B.xlsx", motivo: expect.stringContaining("duplicado") } },
+    { contrato: "100", empresa: "Cooperativa 1", pendencia: { arquivo: "A.xlsx", motivo: expect.stringContaining("Trading") } },
+  ]);
+});

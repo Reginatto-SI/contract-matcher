@@ -285,6 +285,83 @@ try {
   assert.equal(await sql("SELECT allocations->0->'contract'->>'clientContract' FROM public.grl019_conciliacoes WHERE id = 'phase-six-a';"), "00071");
   assert.equal(await sql("SELECT count(*) FROM public.grl019_imports WHERE report IS NOT NULL;"), "1");
 
+  await sql(await readFile(new URL("../drizzle/migrations/0004_grl019_referencias_pendencias.sql", import.meta.url), "utf8"), true);
+  assert.equal(await auth("SELECT public.grl019_data_revision()->>'catalogVersion';"), "7");
+  const page = async () => JSON.parse(await auth("SELECT public.grl019_catalog_page('');"));
+  const findPending = async () => (await page()).rows.filter(({ reason }) => reason);
+  assert.deepEqual((await findPending()).map(({ reason }) => reason).sort(), ["conflict", "duplicate"]);
+  await assert.rejects(auth(`SELECT grl019_private.grl019_registrar_importacao(NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL);`),
+    /permission denied/);
+
+  const aNext = { company: "Cooperativa A revisão", code: "51", client: "000071" };
+  const bNext = { company: "Cooperativa B revisão", code: "52", client: "000099" };
+  const correctedA = randomUUID();
+  const aRows59 = [contract("COMERCIAL", aNext), contract("PENDENTE", { ...aNext, trading: "" }),
+    contract("DUPLICADO", aNext), contract("DUPLICADO", aNext)];
+  const aRevision = await revision();
+  const a59 = await importReport(correctedA, conflictId, aRevision, aRows59, true);
+  assert.deepEqual(await importReport(correctedA, conflictId, aRevision, aRows59, true), a59);
+  const commercialKey = a59.keys[0];
+  await confirm("comercial-original", 2000, [allocation(commercialKey, 2000)], correctedA, a59.revision);
+  const bNextId = randomUUID();
+  const b59 = await importReport(bNextId, correctedA, await revision(), [contract("COMERCIAL", bNext), contract("PENDENTE", bNext)], true);
+  assert.notEqual(commercialKey, b59.keys[0]);
+  const archivedPending = (await findPending()).filter(({ company_code }) => company_code === "51");
+  assert.deepEqual(archivedPending.map(({ reason }) => reason).sort(), ["duplicate", "trading"]);
+  for (const pending of archivedPending) {
+    assert.equal(pending.source_import_id, correctedA);
+    assert.ok(Array.isArray(pending.source_row.original));
+    await assert.rejects(confirm("pendente-bloqueado", 1, [allocation(pending.key, 1)], bNextId, b59.revision),
+      /grl019_contract_unavailable/);
+  }
+  await assert.rejects(confirm("pendente-chave-financeira", 1, [allocation(keyOf("51", "PENDENTE"), 1)], bNextId, b59.revision),
+    /grl019_contract_unavailable/);
+
+  const legacyA = randomUUID();
+  const withoutClientColumn = (id) => {
+    const row = contract(id, aNext);
+    delete row.original["CONTRATO CLIENTE"];
+    return row;
+  };
+  const a58 = await importReport(legacyA, bNextId, b59.revision,
+    ["COMERCIAL", "PENDENTE", "DUPLICADO"].map(withoutClientColumn), true);
+  assert.deepEqual(a58.keys, [commercialKey, keyOf("51", "PENDENTE"), keyOf("51", "DUPLICADO")]);
+  assert.equal((await findPending()).filter(({ company_code }) => company_code === "51").length, 0);
+  assert.notEqual(a58.keys[1], b59.keys[1]);
+  const carried = (await page()).rows.find(({ key }) => key === commercialKey);
+  assert.equal(carried.client_contract, "000071");
+  assert.equal(carried.client_contract_carried, true);
+  assert.equal((await page()).rows.find(({ key }) => key === b59.keys[0]).client_contract, "000099");
+  await assert.rejects(confirm("comercial-excesso", 8001, [allocation(commercialKey, 8001)], legacyA, a58.revision),
+    /grl019_insufficient_balance/);
+  const carriedPayment = await confirm("comercial-herdado", 300, [allocation(commercialKey, 300)], legacyA, a58.revision);
+  assert.equal(carriedPayment.allocations[0].contract.clientContract, "000071");
+  assert.equal(carriedPayment.allocations[0].contract.clientContractCarried, true);
+  await auth(`SELECT public.grl019_estornar('comercial-herdado', ${literal(carriedPayment.revision)});`);
+
+  const clearedA = randomUUID();
+  const cleared = await importReport(clearedA, legacyA, await revision(), [contract("COMERCIAL", { ...aNext, client: "" })], true);
+  const clearedRow = (await page()).rows.find(({ key }) => key === commercialKey);
+  assert.equal(clearedRow.client_contract, "");
+  assert.equal(clearedRow.client_contract_carried, null);
+  const clearedPayment = await confirm("comercial-vazio", 8000, [allocation(commercialKey, 8000)], clearedA, cleared.revision);
+  assert.equal(clearedPayment.allocations[0].contract.clientContract, "");
+  assert.equal(await sql("SELECT allocations->0->'contract'->>'clientContract' FROM public.grl019_conciliacoes WHERE id = 'comercial-original';"), "000071");
+  assert.equal(await sql("SELECT reversed_at IS NOT NULL FROM public.grl019_conciliacoes WHERE id = 'comercial-herdado';"), "t");
+  assert.equal(await sql("SELECT count(*) FROM public.grl019_imports WHERE report IS NOT NULL;"), "1");
+  assert.equal(await role("anon", "SELECT has_table_privilege('public.grl019_pendencias', 'SELECT');"), "f");
+
+  const ambiguousId = randomUUID();
+  const nameScope = { company: "Cooperativa Sintética por Nome", code: "" };
+  const ambiguous = await importReport(ambiguousId, clearedA, await revision(),
+    [contract("RESOLVER-NOME", nameScope), contract("RESOLVER-NOME", { ...nameScope, code: "53" })]);
+  assert.deepEqual(ambiguous.keys, [null, null]);
+  const scopePending = async () => (await findPending()).filter(({ key }) => key.includes("RESOLVER-NOME"));
+  assert.equal((await scopePending()).length, 2);
+  const regularized = await importReport(randomUUID(), ambiguousId, ambiguous.revision, [contract("RESOLVER-NOME", nameScope)]);
+  assert.ok(regularized.keys[0]);
+  assert.equal((await scopePending()).length, 0);
+
   const globalAttempts = await Promise.all(Array.from({ length: 36 }, (_, index) =>
     service(`SELECT public.grl019_begin_team_login('${generation}', 'unique-${index}');`)));
   assert.equal(globalAttempts.filter(Boolean).length, 33);
@@ -293,10 +370,11 @@ try {
   assert.equal(await role("authenticated", "SELECT public.grl019_session_ok();", claims(session, { app_metadata: { pwv: nextGeneration } })), "f");
   await assert.rejects(auth("SELECT public.grl019_data_revision();"), /grl019_forbidden/);
   assert.equal(await auth("SELECT count(*) FROM public.grl019_imports;"), "0");
+  assert.equal(await auth("SELECT count(*) FROM public.grl019_pendencias;"), "0");
   await assert.rejects(auth("SELECT public.grl019_catalog_page('');"), /grl019_forbidden/);
   await assert.rejects(service(`SELECT public.grl019_finish_team_login('${generation}', ${attempt}, '${user}', gen_random_uuid());`),
     /grl019_login_disabled/);
-  console.log("Postgres 17 isolado: migrations legadas e incremental, RLS, revogação, rate limit concorrente, cadastro consolidado, USD, estorno e concorrência aprovados.");
+  console.log("Postgres 17 isolado: migrations legadas e incremental, RLS, revogação, rate limit concorrente, cadastro consolidado, referências, pendências, USD, estorno e concorrência aprovados.");
 } finally {
   await docker(["stop", container]).catch(() => undefined);
 }

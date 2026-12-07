@@ -7,6 +7,8 @@ export interface Grl019Contrato {
   formattedIds?: Record<string, string>;
   contrato: string;
   contratoCliente?: string;
+  contratoClienteHerdado?: boolean;
+  pendencia?: { motivo: string; arquivo: string; importadoEm: string };
   codigoCooperativa?: string;
   origem?: { arquivo: string; importadoEm: string; atualizadoEm: string; desatualizado: boolean };
   status: string;
@@ -85,10 +87,11 @@ export function parseGrl019(rows: RawRow[]): Grl019Import {
       continue;
     }
     const trading = str(getCol(r, ["CLIFOR CONTR. VINCULADO"]));
+    const contratoCliente = getCol(r, ["CONTRATO CLIENTE"]);
     contratos.push({
       original: r,
       contrato,
-      contratoCliente: str(getCol(r, ["CONTRATO CLIENTE"])),
+      contratoCliente: contratoCliente === undefined ? undefined : str(contratoCliente),
       status: str(getCol(r, ["STATUS CONTRATO"])),
       codClifor: str(getCol(r, ["COD.CLIFOR"])),
       agricultor: str(getCol(r, ["NOME/RAZÃO SOCIAL"])),

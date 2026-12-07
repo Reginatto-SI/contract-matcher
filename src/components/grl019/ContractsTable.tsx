@@ -227,10 +227,19 @@ export function ContractsTable({
           </SheetHeader>
           <dl className="mt-4 space-y-3 break-words text-sm">
             <div><dt className="font-medium">Cooperativa</dt><dd>{detailRow.contrato.empresa || "—"}</dd></div>
-            <div><dt className="font-medium">Contrato cliente</dt><dd>{detailRow.contrato.contratoCliente || "—"}</dd></div>
+            <div>
+              <dt className="font-medium">Contrato cliente</dt>
+              <dd>{detailRow.contrato.contratoCliente || "—"}</dd>
+              {detailRow.contrato.contratoClienteHerdado &&
+                <dd className="text-muted-foreground">Referência anterior. A extração mais recente veio sem a coluna Contrato cliente.</dd>}
+            </div>
             <div><dt className="font-medium">Contrato vinculado</dt><dd>{detailRow.contrato.contratoVinculado || "—"}</dd></div>
             {detailRow.account.balance !== null && detailRow.contrato.moeda &&
               <div><dt className="font-medium">Saldo registrado</dt><dd>{formatBalance(detailRow.account.balance, detailRow.contrato.moeda)}</dd></div>}
+            {detailRow.contrato.pendencia && <>
+              <div><dt className="font-medium">Arquivo da pendência</dt><dd>{detailRow.contrato.pendencia.arquivo}</dd></div>
+              <div><dt className="font-medium">Importação da pendência</dt><dd>{formattedDate(detailRow.contrato.pendencia.importadoEm)}</dd></div>
+            </>}
             {provenance && <>
               <div><dt className="font-medium">Arquivo de origem</dt><dd>{provenance.arquivo}</dd></div>
               <div><dt className="font-medium">Última importação do contrato</dt><dd>{formattedDate(provenance.importadoEm)}</dd></div>
