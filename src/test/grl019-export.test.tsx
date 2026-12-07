@@ -49,7 +49,7 @@ it("grava e lê uma única conciliação confirmada, com valores numéricos e id
   const xml = (name: string) => new TextDecoder().decode(zip.find(archive, name).content);
   expect(new Set(archive.FullPaths).size).toBe(archive.FullPaths.length);
   expect(xml("/xl/worksheets/sheet2.xml")).toContain('<pane ySplit="5" topLeftCell="A6"');
-  expect(xml("/xl/worksheets/sheet2.xml")).toContain('<autoFilter ref="A5:Y7"/>');
+  expect(xml("/xl/worksheets/sheet2.xml")).toContain('<autoFilter ref="A5:Z7"/>');
   expect(xml("/xl/styles.xml")).toContain('fgColor rgb="FFDCE8F4"');
 });
 
@@ -87,6 +87,23 @@ it("exporta datas e a fração volumétrica do snapshot com saldo financeiro zer
   expect(detail.Y6.v).toBe(0);
   expect(detail.R7.v).toBe("—");
   expect(detail.U7.v).toBe("Indisponível");
+});
+
+it("exporta o ajuste e sinaliza um saldo negativo histórico sem reescrever a parcela", () => {
+  const payment = structuredClone(demoHistory[0]);
+  const [legacy, adjusted] = payment.allocations;
+  legacy.volume = { version: 1, kg: { numerator: "12501", denominator: "125" },
+    balanceKg: { numerator: "-1", denominator: "125" }, issue: null };
+  adjusted.volume = { version: 2, kg: { numerator: "100", denominator: "1" }, balanceKg: { numerator: "0", denominator: "1" },
+    nominalKg: { numerator: "12501", denominator: "125" }, issue: null };
+  const { book } = openWorkbook([payment], [payment.id]);
+  const detail = book.Sheets[book.SheetNames[1]];
+  expect(detail.V6.v).toBe("Indisponível");
+  expect(detail.X6.v).toBe("Indisponível");
+  expect(detail.Z6.v).toMatch(/revisão/);
+  expect(detail.V7.v).toBe(0);
+  expect(detail.Z7.v).toMatch(/arredondamento/);
+  expect(legacy.volume.balanceKg?.numerator).toBe("-1");
 });
 
 it("consolida parcelas BRL e USD, preserva PTAX anteriores e separa cooperativas e tradings", () => {

@@ -216,14 +216,15 @@ export default function Grl019() {
   const activeParcels = useMemo(() => indexActiveParcels(history), [history]);
   const volumeByRow = useMemo(() => {
     const termsFor = makeContractTerms(report?.columns ?? []);
-    return new Map(report?.contratos.map((row) => {
-      const key = accounts.get(row)?.snapshot?.key;
-      const active = key ? activeParcels.get(key) : undefined;
+    return new Map(report?.contratos.map((row, index) => {
+      const key = storedImport?.keys?.[index];
+      const verified = !!key && !row.pendencia && accounts.get(row)?.snapshot?.key === key;
+      const active = verified && key ? activeParcels.get(key) : undefined;
       const terms = termsFor(row);
-      const volume = volumeSummary(terms, row.valorNegociacaoCents, row.moeda, active?.allocations ?? []);
-      return [row, { terms, active, volume }] as const;
+      const volume = volumeSummary(terms, row.valorNegociacaoCents, row.moeda, verified ? active?.allocations ?? [] : null);
+      return [row, { terms, active, volume, verified }] as const;
     }));
-  }, [report, accounts, activeParcels]);
+  }, [report, accounts, activeParcels, storedImport]);
   const matchesAdvanced = useMemo(() => makeAdvancedPredicate(advanced, catalog, (row, field) => {
     const key = accounts.get(row)?.snapshot?.key;
     const active = key && activeParcels.get(key);
@@ -248,12 +249,12 @@ export default function Grl019() {
         !matchesAdvanced(contract)
       )) return [];
       const account = accounts.get(contract)!;
-      const { active, terms, volume } = volumeByRow.get(contract)!;
+      const { active, terms, volume, verified } = volumeByRow.get(contract)!;
       const draftUnits = draft?.balanceAfter != null && account.balance != null ? account.balance - draft.balanceAfter : null;
       const row: SessionCandidate = {
         terms, lastReceipt: active?.lastReceipt, lastConfirmation: active?.lastConfirmation,
         volume: draftUnits === null ? volume
-          : volumeSummary(terms, contract.valorNegociacaoCents, contract.moeda, active?.allocations ?? [], draftUnits, account.balance),
+          : volumeSummary(terms, contract.valorNegociacaoCents, contract.moeda, verified ? active?.allocations ?? [] : null, draftUnits),
         ...candidate, rowId: rowIds.get(contract)!, account, draft,
         ptaxMicros: rates.get(contract) ?? null, selectionIssue: selectionIssue(contract, account, context),
       };

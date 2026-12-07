@@ -41,7 +41,7 @@ O [PRD-06, seção 13](docs/PRD/PRD-06%20%E2%80%94%20Concilia%C3%A7%C3%A3o%20Ban
 | Fase | Escopo |
 | --- | --- |
 | 06 | Homologação no Lovable reportada pelo usuário. Importação de 58 ou 59 colunas, contrato cliente textual, filtro por cooperativa e cadastro acumulado |
-| 07 | Implementada para revisão. Requer migration 0005 e homologação no Preview. Conciliação financeira/volumétrica (sacas de 60 kg, preço unitário na moeda do contrato), datas de recebimento e confirmação, histórico e Excel |
+| 07 | Implementada para revisão. Requer migrations 0005 e 0006 e homologação no Preview. Conciliação financeira/volumétrica (sacas de 60 kg, preço unitário na moeda do contrato), datas de recebimento e confirmação, histórico e Excel |
 | 08 | Planejada. Importação OFX, contas por cooperativa, lançamentos normalizados e prevenção de duplicidades |
 | 09 | Planejada. Conciliação humana assistida por extrato, distribuição, estornos e exportação integrada |
 

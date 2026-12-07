@@ -1,4 +1,4 @@
-import { contractedKg, displayCivil, volumeNumber } from "./volume";
+import { contractedKg, displayCivil, recordedBalance, volumeNote, volumeNumber } from "./volume";
 import * as XLSX from "xlsx";
 import type { StoredImport } from "./history-store";
 import { PTAX_SCALE } from "./money";
@@ -158,10 +158,11 @@ function allocationRow(item: Allocation, farmer: string, confirmedAt: string): C
     item.terms?.product ?? "Indisponível", item.terms?.sackPrice ?? "Indisponível",
     displayCivil(item.terms?.issuedOn), displayCivil(item.terms?.dueOn), displayCivil(item.terms?.erpPaidOn), displayCivil(item.receivedOn),
     { t: "n", v: localClock(new Date(confirmedAt)).serial, z: dateFormat },
-    excelVolume(contractedKg(item.terms)), excelVolume(item.volume?.kg), excelVolume(item.volume?.balanceKg),
-    excelVolume(item.volume?.kg, "sc"), excelVolume(item.volume?.balanceKg, "sc"),
+    excelVolume(contractedKg(item.terms)), excelVolume(item.volume?.kg), excelVolume(recordedBalance(item.volume)),
+    excelVolume(item.volume?.kg, "sc"), excelVolume(recordedBalance(item.volume), "sc"),
     item.financialBalanceUnits === undefined ? "Indisponível"
       : fixed(item.financialBalanceUnits === 0 ? 0n : integer(item.financialBalanceUnits), isUsd ? PTAX_SCALE : 100, isUsd ? usdExact : brl),
+    volumeNote(item.volume),
   ];
 }
 
@@ -240,9 +241,9 @@ export function buildGrl019Excel(history: readonly Reconciliation[], selection: 
       "Bruto conciliado (R$)", "Situação da conciliação", "Contrato cliente", "Produto", "Preço por saca (moeda contratual)",
       "Data do contrato", "Vencimento", "Pagamento no ERP", "Recebimento bancário", "Conciliação (Cuiabá)",
       "Volume contratado (t)", "Volume da parcela (t)", "Saldo volumétrico na confirmação (t)",
-      "Volume da parcela (sc)", "Saldo volumétrico na confirmação (sc)", "Saldo financeiro na confirmação (moeda contratual)"],
+      "Volume da parcela (sc)", "Saldo volumétrico na confirmação (sc)", "Saldo financeiro na confirmação (moeda contratual)", "Condição volumétrica"],
     detail, [["Total geral", null, null, null, null, null, null, null, null, grandTotal]],
-    [31, 31, 28, 19, 21, 12, 33, 19, 36, 26, 26, 22, 23, 33, 18, 17, 21, 23, 24, 23, 23, 38, 23, 38, 51], detailHasReportNames);
+    [31, 31, 28, 19, 21, 12, 33, 19, 36, 26, 26, 22, 23, 33, 18, 17, 21, 23, 24, 23, 23, 38, 23, 38, 51, 55], detailHasReportNames);
 
   const book = XLSX.utils.book_new();
   book.Props = { Title: "GRL019 — Conciliações", CreatedDate: date };

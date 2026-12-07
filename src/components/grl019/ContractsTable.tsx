@@ -209,7 +209,8 @@ export function ContractsTable({
                         )}
                         {column.id === "system:allocation" && row.draft && !row.draft.issue && row.volume &&
                           <span className="block text-xs text-muted-foreground" title={row.volume.issue ? volumeMessages[row.volume.issue] : undefined}>
-                            {row.volume.draft ? `${displayVolume(row.volume.draft)} previstas` : "Volume indisponível"}
+                            {row.volume.draft ? `${displayVolume(row.volume.draft)} previstas${row.volume.adjusted ? " (ajuste de arredondamento)" : ""}`
+                              : "Volume indisponível"}
                           </span>}
                       </TableCell>
                     );

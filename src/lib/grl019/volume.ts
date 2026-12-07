@@ -19,11 +19,12 @@ interface ExactVolume {
   denominator: string;
 }
 
-export type VolumeIssue = "basis" | "divergence" | "history" | "changed";
+export type VolumeIssue = "basis" | "divergence" | "history" | "changed" | "identity" | "residual";
 
 export interface AllocationVolume {
-  version: 1;
+  version: 1 | 2;
   kg: ExactVolume | null;
+  nominalKg?: ExactVolume;
   balanceKg: ExactVolume | null;
   issue: VolumeIssue | null;
 }
@@ -33,6 +34,8 @@ export const volumeMessages: Record<VolumeIssue, string> = {
   divergence: "Peso e preço divergem do valor negociado.",
   history: "Há parcelas ativas sem volume conhecido.",
   changed: "Peso ou preço diverge de parcelas ativas. Revise a base volumétrica.",
+  identity: "Identidade financeira pendente. Regularize o contrato para apurar o volume.",
+  residual: "O histórico volumétrico requer revisão para fechar o resíduo com segurança.",
 };
 
 function decimal(value: unknown) {
@@ -129,9 +132,10 @@ export function indexActiveParcels(history: Reconciliation[]) {
 }
 
 export function volumeSummary(terms: ContractTerms, cents: number | null, currency: Grl019Contrato["moeda"],
-  active: Allocation[], draftUnits?: number | null, financialBalance?: number | null) {
+  active: Allocation[] | null, draftUnits?: number | null) {
   const contracted = contractedKg(terms);
-  const unavailable = (issue: VolumeIssue) => ({ contracted, settled: null, balance: null, draft: null, issue });
+  const unavailable = (issue: VolumeIssue) => ({ contracted, settled: null, balance: null, draft: null, adjusted: false, issue });
+  if (active === null) return unavailable("identity");
   if (!terms.weightKg || !terms.sackPrice || !currency || cents === null) return unavailable("basis");
   const weight = scaled(terms.weightKg);
   const price = scaled(terms.sackPrice);
@@ -139,21 +143,53 @@ export function volumeSummary(terms: ContractTerms, cents: number | null, curren
   if ((weight * price * 100n + denominatorExpectedCents / 2n) / denominatorExpectedCents !== BigInt(cents)) {
     return unavailable("divergence");
   }
-  const denominator = (currency === "BRL" ? 100n : 1_000_000n) * price * scale;
+  const unitScale = currency === "BRL" ? 100n : 1_000_000n;
+  const denominator = unitScale * price * scale;
+  const cap = BigInt(cents) * (unitScale / 100n);
+  const unitVolume = 60n * scale * scale;
   const full = weight * (denominator / scale);
   const ratio = (numerator: bigint) => ({ numerator: numerator.toString(), denominator: denominator.toString() });
   let issue: VolumeIssue | null = null;
   let settled = 0n;
+  let paid = 0n;
   for (const item of active) {
+    paid += BigInt(item.units);
     if (item.terms && (item.terms.weightKg !== terms.weightKg || item.terms.sackPrice !== terms.sackPrice)) issue = "changed";
     else if (!item.volume?.kg || item.volume.kg.denominator !== denominator.toString()) issue ??= "history";
     else settled += BigInt(item.volume.kg.numerator);
   }
-  const rawDraft = draftUnits ? BigInt(draftUnits) * 60n * scale * scale : null;
-  let draft = rawDraft;
-  if (draftUnits && draftUnits === financialBalance && !issue && full - settled >= 0n) draft = full - settled;
+  // A diferença exata entre o peso e o volume do AJ limita o ajuste permitido.
+  const residual = full - cap * unitVolume;
+  const minimum = residual < 0n ? residual : 0n;
+  const maximum = residual > 0n ? residual : 0n;
+  const difference = settled - paid * unitVolume;
+  if (!issue && (settled > full || difference < minimum || difference > maximum ||
+    paid > cap || (paid === cap && settled !== full))) issue = "residual";
+
+  const units = BigInt(draftUnits ?? 0);
+  const nominal = units > 0n ? units * unitVolume : null;
+  let draft = nominal;
+  if (!issue && nominal !== null) {
+    const remaining = full - settled;
+    const closing = paid + units === cap;
+    const candidate = closing || nominal > remaining ? remaining : nominal;
+    const nextDifference = settled + candidate - (paid + units) * unitVolume;
+    if (paid + units > cap || candidate < 0n || nextDifference < minimum || nextDifference > maximum) issue = "residual";
+    else draft = candidate;
+  }
   return { contracted, settled: issue ? null : ratio(settled), balance: issue ? null : ratio(full - settled),
-    draft: draft === null ? null : ratio(draft), issue };
+    draft: draft === null ? null : ratio(draft), adjusted: draft !== nominal, issue };
+}
+
+export function recordedBalance(volume?: AllocationVolume) {
+  const balance = volume?.balanceKg;
+  return balance && BigInt(balance.numerator) >= 0n ? balance : null;
+}
+
+export function volumeNote(volume?: AllocationVolume) {
+  if (volume?.issue) return volumeMessages[volume.issue];
+  if (volume?.balanceKg && !recordedBalance(volume)) return volumeMessages.residual;
+  return volume?.nominalKg ? "Ajuste volumétrico de arredondamento." : null;
 }
 
 export function volumeNumber(value: ExactVolume | null | undefined, unit: "t" | "sc" = "t") {

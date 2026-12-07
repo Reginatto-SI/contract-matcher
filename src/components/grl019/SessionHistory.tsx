@@ -1,4 +1,4 @@
-import { contractedKg, displayCivil, displayVolume } from "@/lib/grl019/volume";
+import { contractedKg, displayCivil, displayVolume, recordedBalance, volumeNote } from "@/lib/grl019/volume";
 import { useState } from "react";
 import { Download, History, Undo2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -98,7 +98,8 @@ export function SessionHistory({ history, onUndo, onExport, exporting, disabled 
                       {item.terms?.erpPaidOn && `ERP ${displayCivil(item.terms.erpPaidOn)} · `}
                       {item.terms?.weightKg && `Contratado ${displayVolume(contractedKg(item.terms))} · `}
                       {item.volume?.kg ? `${displayVolume(item.volume.kg)} conciliadas · ` : "Volume indisponível · "}
-                      {item.volume?.balanceKg && `Saldo volumétrico na confirmação ${displayVolume(item.volume.balanceKg)} · `}
+                      {item.volume && `Saldo volumétrico na confirmação ${displayVolume(recordedBalance(item.volume))} · `}
+                      {volumeNote(item.volume) && `${volumeNote(item.volume)} · `}
                       {item.financialBalanceUnits !== undefined &&
                         `Saldo financeiro na confirmação ${formatBalance(item.financialBalanceUnits, item.contract.currency)} · `}
                       {formatCents(item.brlCents)}

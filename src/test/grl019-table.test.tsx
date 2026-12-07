@@ -164,6 +164,62 @@ it("prevê a tonelagem distribuída e envia a data bancária editada", async () 
   expect(screen.getByText("04/12/2026")).toBeVisible();
 });
 
+it("omite saldos não verificados e volta a calculá-los após regularizar e recarregar", async () => {
+  const sheetHeaders = [...headers, "PESO CONTRATADO", "PREÇO UNIT. S/ICMS"];
+  const row = (mx: string, company: string) => {
+    const values = contract(mx, 1000);
+    values[5] = company;
+    return [...values, ...Array(headers.length - values.length).fill(null), 600, 100];
+  };
+  const report = await readGrl019Report(spreadsheet("cooperativas.xlsx", sheetHeaders, [
+    row("777", "Cooperativa A"), row("777", "Cooperativa B"), row("778", "Cooperativa A"), row("779", "Cooperativa A"),
+  ]));
+  for (const [index, motivo] of [[0, "Contrato duplicado."], [2, "Conflito no cadastro financeiro."]] as const) {
+    report.contratos[index].pendencia = { motivo, arquivo: "cooperativas.xlsx", importadoEm: "2026-12-07T12:00:00Z" };
+  }
+  cloud.latest = { id: "pendências", importedAt: "2026-12-07T12:00:00Z", report, keys: [null, "b777", "a778", null] };
+  const view = await renderModule();
+  const table = screen.getByRole("table");
+  const balanceIndex = within(table).getAllByRole("columnheader").findIndex((cell) => /SALDO VOLUMÉTRICO/.test(cell.textContent ?? ""));
+  const detailButton = (mx: string, company: string) => within(table).getByRole("button", { name: `Detalhes do contrato ${mx} · ${company}` });
+  const balanceCell = (mx: string, company: string) =>
+    within(detailButton(mx, company).closest("tr")!).getAllByRole("cell")[balanceIndex];
+  expect(balanceCell("777", "Cooperativa A")).toHaveTextContent("—");
+  expect(balanceCell("778", "Cooperativa A")).toHaveAttribute("title", expect.stringContaining("Identidade financeira pendente"));
+  expect(balanceCell("779", "Cooperativa A")).toHaveTextContent("—");
+  expect(balanceCell("777", "Cooperativa B")).toHaveTextContent("0,600");
+  fireEvent.click(detailButton("777", "Cooperativa A"));
+  const detail = await screen.findByRole("dialog", { name: "Contrato MX 777" });
+  expect(within(detail).getByText("0,600 t", { exact: true })).toBeVisible();
+  expect(within(detail).getByText(/Identidade financeira pendente/)).toBeVisible();
+  fireEvent.click(within(detail).getByRole("button", { name: "Close" }));
+
+  const file = spreadsheet("regularizado.xlsx", sheetHeaders, [row("777", "Cooperativa A"), row("777", "Cooperativa B")]);
+  submitImport(openImport(), file);
+  await waitFor(() => expect(balanceCell("777", "Cooperativa A")).toHaveTextContent("0,600"));
+  view.unmount();
+  cloud.latest = { ...cloud.latest, report: await readGrl019Report(file), keys: ["a777", "b777"] };
+  await renderModule();
+  const restored = await screen.findByRole("button", { name: "Detalhes do contrato 777 · Cooperativa A" });
+  expect(within(restored.closest("tr")!).getByText("0,600", { exact: true })).toBeVisible();
+});
+
+it("mostra o ajuste de arredondamento no rascunho USD sem mudar os centavos", async () => {
+  const values = contract("USD-100", 16.67, "", "US$");
+  const file = spreadsheet("usd.xlsx", [...headers, "PESO CONTRATADO", "PREÇO UNIT. S/ICMS"],
+    [[...values, ...Array(headers.length - values.length).fill(null), 100, 10]]);
+  await renderModule();
+  submitImport(openImport(), file);
+  const checkbox = await screen.findByRole("checkbox", { name: /^Selecionar contrato USD-100/ });
+  fireEvent.change(screen.getByLabelText("PTAX negociada (USD)"), { target: { value: "5,0000" } });
+  fireEvent.change(screen.getByLabelText("Valor recebido (R$)"), { target: { value: "83,34" } });
+  fireEvent.click(checkbox);
+  expect(screen.getByText("0,100 t previstas (ajuste de arredondamento)")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Confirmar conciliação" }));
+  await waitFor(() => expect(cloud.history[0]).toMatchObject({ receivedCents: 8334,
+    allocations: [{ brlCents: 8334, units: 16668000, ptaxMicros: 5000000 }] }));
+});
+
 it("preserva 58 cabeçalhos e os valores originais em XLS e XLSX", async () => {
   const original = [...headers.slice(0, -1), "CAMPO COMPLEMENTAR"];
   const row: unknown[] = contract("00027", 9876.123456789, "0012", "US$", 46001.5);
