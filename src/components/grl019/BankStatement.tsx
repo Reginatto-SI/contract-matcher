@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { ArrowDownUp, ChevronLeft, ChevronRight, Columns3, Link2, ListChecks, Tags } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
+import { ArrowDownUp, ChevronLeft, ChevronRight, Columns3, Link2, ListChecks, RefreshCw, Tags } from "lucide-react";
+import { Badge, badgeVariants } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -11,6 +11,7 @@ import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/compon
 import { associationReviewMessages, bankCompanyLabel, bankContext, bankError, bankSituations, canUseBankCredit, classifyBankEntry, listBankEntries, manualBankCandidates, type BankAccount, type BankEntry } from "@/lib/grl019/ofx-store";
 import { cloudErrorMessage } from "@/lib/grl019/history-store";
 import { reconciliationOrigin, type Reconciliation } from "@/lib/grl019/session";
+import { cn } from "@/lib/utils";
 import { displayCivil } from "@/lib/grl019/volume";
 import { formatCents } from "@/lib/grl019/money";
 import { OfxImportDialog } from "./OfxImportDialog";
@@ -39,18 +40,26 @@ const importTime = new Intl.DateTimeFormat("pt-BR", {
 
 interface Props {
   active: boolean;
+  queue?: boolean;
+  selectedId?: string;
+  selectedTrading?: string;
+  refreshToken?: number;
   history: Reconciliation[];
   revision: string | null;
   historyReady: boolean;
+  historyLoading?: boolean;
   busy: boolean;
   canStart: boolean;
   onStart: (credit: BankEntry, reviewedRevision?: string) => void;
   onAssociate: (credit: BankEntry, payment: Reconciliation) => Promise<void>;
   onReload: () => Promise<void>;
+  onStatementChange?: (entryId?: string) => void;
 }
 
-export function BankStatement({ active, history, revision, historyReady, busy, canStart, onStart, onAssociate, onReload }: Props) {
-  const [filters, setFilters] = useState(initial);
+export function BankStatement({ active, queue = false, selectedId, selectedTrading, refreshToken, history, revision, historyReady,
+  historyLoading, busy, canStart, onStart, onAssociate, onReload, onStatementChange }: Props) {
+  const [filters, setFilters] = useState(() => ({ ...initial, ...(queue && { situation: "candidate", nature: "credit" }) }));
+  const fieldPrefix = queue ? "queue" : "bank";
   const [accounts, setAccounts] = useState<BankAccount[]>([]);
   const [listing, setListing] = useState<{ rows: BankEntry[]; total: number }>();
   const [details, setDetails] = useState<{ row: BankEntry; reviewRevision?: string } | null>(null);
@@ -73,7 +82,7 @@ export function BankStatement({ active, history, revision, historyReady, busy, c
     bankContext().then((value) => { if (mounted) setAccounts(value.accounts); })
       .catch((error) => { if (mounted) setActionError(bankError(error)); });
     return () => { mounted = false; };
-  }, [active, refresh, revision]);
+  }, [active, refresh, refreshToken, revision]);
 
   useEffect(() => {
     if (!active) return;
@@ -96,7 +105,7 @@ export function BankStatement({ active, history, revision, historyReady, busy, c
         .finally(() => { if (mounted) setLoading(false); });
     }, 180);
     return () => { mounted = false; window.clearTimeout(timer); };
-  }, [active, filters, refresh, revision]);
+  }, [active, filters, refresh, refreshToken, revision]);
 
   const companies = [...new Map(accounts.map(({ scope, company }) => [scope, company]))];
   const accountsForReview = accounts.filter((account) => account.associationReview);
@@ -106,23 +115,63 @@ export function BankStatement({ active, history, revision, historyReady, busy, c
 
   function change(patch: Partial<typeof initial>) { setFilters((current) => ({ ...current, page: 0, ...patch })); }
 
+  function selectCredit(row: BankEntry) {
+    if (revision === null || loading || busy || !historyReady || !canStart || !canUseBankCredit(row)) return;
+    if (manualBankCandidates(row, history).length) setDetails({ row, reviewRevision: revision });
+    else onStart(row);
+  }
+
   async function classify(row: BankEntry) {
     setPending(row.id);
     setActionError("");
     try {
       await classifyBankEntry(row.id, !row.nonGrain);
+      onStatementChange?.(row.id);
       change({});
       setRefresh((n) => n + 1);
     } catch (error) { setActionError(bankError(error)); }
     finally { setPending(""); }
   }
 
+  const searchField = (
+        <div className="min-w-0 space-y-1"><Label htmlFor={`${fieldPrefix}-query`}>{queue ? "Pesquisar recebimentos" : "Pesquisar extrato"}</Label>
+          <Input id={`${fieldPrefix}-query`} className={queue ? "h-9" : undefined} maxLength={120} value={filters.query} onChange={(event) => change({ query: event.target.value })} /></div>
+  );
+  const filterFields = (<>
+        <div className="min-w-0 space-y-1"><Label htmlFor={`${fieldPrefix}-company`}>Cooperativa</Label>
+          <select id={`${fieldPrefix}-company`} className={selectClass} value={filters.scope} onChange={(event) => change({ scope: event.target.value, accountId: "" })}>
+            <option value="">Todas</option>{companies.map(([scope, company]) => <option key={scope} value={scope}>{bankCompanyLabel({ company, scope })}</option>)}
+          </select></div>
+        <div className="min-w-0 space-y-1"><Label htmlFor={`${fieldPrefix}-account`}>Conta bancária</Label>
+          <select id={`${fieldPrefix}-account`} className={selectClass} value={filters.accountId} onChange={(event) => change({ accountId: event.target.value })}>
+            <option value="">Todas</option>{filteredAccounts.map(({ id, masked, company, scope, associationReview }) => <option key={id} value={id}>
+              {masked} · {bankCompanyLabel({ company, scope })}
+              {associationReview ? " · revisar vínculo" : ""}</option>)}
+          </select></div>
+        <div className="min-w-0 space-y-1"><Label htmlFor={`${fieldPrefix}-from`}>De</Label>
+          <Input id={`${fieldPrefix}-from`} type="date" value={filters.from} onChange={(event) => change({ from: event.target.value })} /></div>
+        <div className="min-w-0 space-y-1"><Label htmlFor={`${fieldPrefix}-to`}>Até</Label>
+          <Input id={`${fieldPrefix}-to`} type="date" value={filters.to} onChange={(event) => change({ to: event.target.value })} /></div>
+        {!queue && <div className="min-w-0 space-y-1"><Label htmlFor={`${fieldPrefix}-nature`}>Natureza</Label>
+          <select id={`${fieldPrefix}-nature`} className={selectClass} value={filters.nature} onChange={(event) => change({ nature: event.target.value })}>
+            <option value="">Todas</option><option value="credit">Crédito</option><option value="debit">Débito</option>
+          </select></div>}
+        <div className="min-w-0 space-y-1"><Label htmlFor={`${fieldPrefix}-situation`}>Situação</Label>
+          <select id={`${fieldPrefix}-situation`} className={selectClass} value={filters.situation} onChange={(event) => change({ situation: event.target.value })}>
+            <option value={queue ? "candidate" : ""}>{queue ? "Pendentes e parciais" : "Todas"}</option>
+            {Object.entries(bankSituations).filter(([value]) => !queue || value === "pending" || value === "partial").map(([value, label]) =>
+              <option key={value} value={value}>{label}</option>)}
+          </select></div>
+  </>);
+
   return (
-    <Card className="overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b p-3">
-        <h2 className="font-semibold">Lançamentos bancários</h2>
+    <Card className={cn("overflow-hidden", queue && "flex min-h-0 flex-col")}>
+      <div className={cn("flex flex-wrap items-center justify-between gap-2 border-b p-3", queue && "py-2")}>
+        <h2 className="font-semibold">{queue ? "Recebimentos" : "Lançamentos bancários"}</h2>
         <div className="flex flex-wrap gap-2">
-          <Popover><PopoverTrigger asChild><Button size="sm" variant="outline"><Columns3 aria-hidden="true" />Colunas</Button></PopoverTrigger>
+          {queue && <Button size="icon" variant="ghost" className="size-8" aria-label="Atualizar recebimentos" title="Atualizar recebimentos"
+            disabled={loading || busy} onClick={() => { onStatementChange?.(); setRefresh((value) => value + 1); void onReload(); }}><RefreshCw aria-hidden="true" /></Button>}
+          {!queue && <Popover><PopoverTrigger asChild><Button size="sm" variant="outline"><Columns3 aria-hidden="true" />Colunas</Button></PopoverTrigger>
             <PopoverContent align="end" aria-label="Colunas do extrato" className="grid gap-2">
               {columns.map(({ id, label }) => <label key={id} className="flex items-center gap-2 text-sm">
                 <input type="checkbox" checked={!hidden.includes(id)} onChange={(event) => {
@@ -131,8 +180,9 @@ export function BankStatement({ active, history, revision, historyReady, busy, c
                   try { localStorage.setItem(visibilityKey, JSON.stringify(next)); } catch { /* preferências da sessão */ }
                 }} />{label}
               </label>)}
-            </PopoverContent></Popover>
+            </PopoverContent></Popover>}
           <OfxImportDialog onImported={(message) => {
+            onStatementChange?.();
             setNotice(message);
             setActionError("");
             change({});
@@ -140,34 +190,30 @@ export function BankStatement({ active, history, revision, historyReady, busy, c
           }} />
         </div>
       </div>
-      <div className="grid grid-cols-2 gap-3 border-b p-3 sm:grid-cols-4 xl:grid-cols-7">
-        <div className="min-w-0 space-y-1"><Label htmlFor="bank-query">Pesquisar extrato</Label>
-          <Input id="bank-query" maxLength={120} value={filters.query} onChange={(event) => change({ query: event.target.value })} /></div>
-        <div className="min-w-0 space-y-1"><Label htmlFor="bank-company">Cooperativa</Label>
-          <select id="bank-company" className={selectClass} value={filters.scope} onChange={(event) => change({ scope: event.target.value, accountId: "" })}>
-            <option value="">Todas</option>{companies.map(([scope, company]) => <option key={scope} value={scope}>{bankCompanyLabel({ company, scope })}</option>)}
-          </select></div>
-        <div className="min-w-0 space-y-1"><Label htmlFor="bank-account">Conta bancária</Label>
-          <select id="bank-account" className={selectClass} value={filters.accountId} onChange={(event) => change({ accountId: event.target.value })}>
-            <option value="">Todas</option>{filteredAccounts.map(({ id, masked, company, scope, associationReview }) => <option key={id} value={id}>
-              {masked} · {bankCompanyLabel({ company, scope })}
-              {associationReview ? " · revisar vínculo" : ""}</option>)}
-          </select></div>
-        <div className="min-w-0 space-y-1"><Label htmlFor="bank-from">De</Label>
-          <Input id="bank-from" type="date" value={filters.from} onChange={(event) => change({ from: event.target.value })} /></div>
-        <div className="min-w-0 space-y-1"><Label htmlFor="bank-to">Até</Label>
-          <Input id="bank-to" type="date" value={filters.to} onChange={(event) => change({ to: event.target.value })} /></div>
-        <div className="min-w-0 space-y-1"><Label htmlFor="bank-nature">Natureza</Label>
-          <select id="bank-nature" className={selectClass} value={filters.nature} onChange={(event) => change({ nature: event.target.value })}>
-            <option value="">Todas</option><option value="credit">Crédito</option><option value="debit">Débito</option>
-          </select></div>
-        <div className="min-w-0 space-y-1"><Label htmlFor="bank-situation">Situação</Label>
-          <select id="bank-situation" className={selectClass} value={filters.situation} onChange={(event) => change({ situation: event.target.value })}>
-            <option value="">Todas</option>{Object.entries(bankSituations).map(([value, label]) =>
-              <option key={value} value={value}>{label}</option>)}
-          </select></div>
-      </div>
-      {accountsForReview.length > 0 && <details className="border-b px-3 py-2 text-sm">
+      {queue ? <div className="space-y-2 border-b px-3 py-2">
+        {searchField}
+        <details>
+          <summary className="cursor-pointer text-sm font-medium">
+            Filtros e ordenação{filters.scope || filters.accountId || filters.from || filters.to || filters.situation !== "candidate"
+              || filters.sort !== "date" || filters.direction !== "desc" ? " · ativos" : ""}
+          </summary>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            {filterFields}
+            <div className="min-w-0 space-y-1"><Label htmlFor="queue-sort">Ordenar por</Label>
+              <select id="queue-sort" className={selectClass} value={`${filters.sort}:${filters.direction}`} onChange={(event) => {
+                const [sort, direction] = event.target.value.split(":");
+                change({ sort, direction });
+              }}>
+                <option value="date:desc">Data mais recente</option><option value="date:asc">Data mais antiga</option>
+                <option value="available:desc">Maior saldo</option><option value="available:asc">Menor saldo</option>
+                <option value="amount:desc">Maior valor original</option><option value="amount:asc">Menor valor original</option>
+                <option value="description:asc">Descrição A–Z</option>
+              </select>
+            </div>
+          </div>
+        </details>
+      </div> : <div className="grid grid-cols-2 gap-3 border-b p-3 sm:grid-cols-4 xl:grid-cols-7">{searchField}{filterFields}</div>}
+      {!queue && accountsForReview.length > 0 && <details className="border-b px-3 py-2 text-sm">
         <summary>Vínculos de contas para revisão ({accountsForReview.length})</summary>
         <ul className="mt-1 space-y-1 text-xs text-muted-foreground">
           {accountsForReview.map(({ id, company, masked, associationReview }) => <li key={id}>
@@ -175,13 +221,37 @@ export function BankStatement({ active, history, revision, historyReady, busy, c
           </li>)}
         </ul>
       </details>}
-      {!historyReady && !busy && <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm">
+      {!historyReady && !historyLoading && !busy && <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm">
         <span>Carregue o histórico para conciliar ou consultar os vínculos.</span>
         <Button size="sm" variant="outline" onClick={() => void onReload()}>Atualizar dados salvos</Button>
       </div>}
       {notice && <p role="status" className="px-3 py-2 text-sm">{notice}</p>}
       {(listError || actionError) && <p role="alert" className="px-3 py-2 text-sm text-destructive">{listError || actionError}</p>}
-      <div className="overflow-x-auto" aria-busy={loading}>
+      {queue ? <ul aria-label="Créditos para conciliação" aria-busy={loading}
+        className="max-h-[42dvh] min-h-0 flex-1 divide-y overflow-y-auto lg:max-h-none">
+        {!listError && listing?.rows.filter(canUseBankCredit).map((row) => (
+          <li key={row.id} className={cn("relative", selectedId === row.id && "bg-primary-soft ring-1 ring-inset ring-primary/50")}>
+            <button type="button" aria-pressed={selectedId === row.id} disabled={busy || loading || !historyReady || !canStart}
+              className="block w-full space-y-1 px-3 py-2 pr-10 text-left text-sm enabled:hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              onClick={() => selectCredit(row)}>
+              <span className="block truncate font-semibold" title={row.memo}>{row.memo}</span>
+              <span className="block break-words text-xs text-muted-foreground">{bankCompanyLabel(row)} · {row.account}</span>
+              {selectedId === row.id && selectedTrading && <span className="block truncate text-xs text-muted-foreground">{selectedTrading}</span>}
+              <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                <span>{displayCivil(row.postedOn)}</span>
+                <span className={cn(badgeVariants({ variant: row.status === "partial" ? "secondary" : "outline" }),
+                  "whitespace-nowrap")}>{bankSituations[row.status]}</span>
+              </span>
+              <span className="flex flex-wrap justify-between gap-x-2 text-xs tabular-nums">
+                <span>Original {formatCents(row.cents)}</span><span>Conciliado {formatCents(row.usedCents)}</span>
+                <span className="font-semibold text-primary">Saldo {formatCents(row.availableCents)}</span>
+              </span>
+            </button>
+            <Button variant="ghost" size="icon" className="absolute right-1 top-1 size-8" aria-label={`Detalhes do recebimento ${row.memo}`}
+              title="Detalhes do recebimento" onClick={() => setDetails({ row })}><ListChecks aria-hidden="true" /></Button>
+          </li>
+        ))}
+      </ul> : <div className="overflow-x-auto" aria-busy={loading}>
         <table className="w-full text-sm">
           <caption className="sr-only">Extrato bancário</caption>
           <TableHeader><TableRow>{visibleColumns.map(({ id, label }) => (
@@ -203,11 +273,7 @@ export function BankStatement({ active, history, revision, historyReady, busy, c
               <TableCell className="py-1.5"><div className="flex items-center">
                 {canUseBankCredit(row) && <Button variant="ghost" size="icon" className="size-8" aria-label="Conciliar"
                   title={!canStart ? "Confira o cadastro ou limpe a seleção de contratos antes de conciliar." : "Conciliar"}
-                  disabled={busy || !!pending || loading || !historyReady || !canStart || revision === null} onClick={() => {
-                    if (revision === null) return;
-                    if (manualBankCandidates(row, history).length) setDetails({ row, reviewRevision: revision });
-                    else onStart(row);
-                  }}>
+                  disabled={busy || !!pending || loading || !historyReady || !canStart || revision === null} onClick={() => selectCredit(row)}>
                   <Link2 aria-hidden="true" />
                 </Button>}
                 <Button variant="ghost" size="icon" className="size-8" aria-label="Detalhes do lançamento" title="Detalhes do lançamento"
@@ -222,11 +288,11 @@ export function BankStatement({ active, history, revision, historyReady, busy, c
             </TableRow>
           ))}</TableBody>
         </table>
-      </div>
+      </div>}
       {!listError && !listing?.rows.length && <p role="status" className="p-4 text-sm text-muted-foreground">
-        {loading ? "Carregando extrato…" : "Nenhum lançamento encontrado."}
+        {loading ? "Carregando extrato…" : queue ? "Nenhum crédito disponível para os filtros atuais." : "Nenhum lançamento encontrado."}
       </p>}
-      {listing && !listError && <nav aria-label="Páginas do extrato" className="flex flex-wrap items-center justify-end gap-2 border-t p-2 text-sm">
+      {listing && !listError && <nav aria-label={queue ? "Páginas dos recebimentos" : "Páginas do extrato"} className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t p-2 text-sm">
         <span>{listing.total} lançamentos · Página {filters.page + 1} de {pages}</span>
         <Button size="icon" variant="outline" aria-label="Página anterior" disabled={loading || !filters.page}
           onClick={() => change({ page: filters.page - 1 })}><ChevronLeft aria-hidden="true" /></Button>

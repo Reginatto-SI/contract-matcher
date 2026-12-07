@@ -14,10 +14,11 @@ interface Props {
   preferences: ColumnPreference[];
   disabled: boolean;
   selectionActive: boolean;
+  defaults?: ColumnPreference[];
   onSave: (preferences: ColumnPreference[]) => void;
 }
 
-export function ColumnDialog({ columns, preferences, disabled, selectionActive, onSave }: Props) {
+export function ColumnDialog({ columns, preferences, disabled, selectionActive, defaults, onSave }: Props) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<ColumnPreference[]>([]);
   const [query, setQuery] = useState("");
@@ -53,7 +54,7 @@ export function ColumnDialog({ columns, preferences, disabled, selectionActive, 
         <Input aria-label="Pesquisar colunas" placeholder="Pesquisar colunas" value={query} onChange={(event) => setQuery(event.target.value)} />
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" size="sm" onClick={() => setDraft((current) => current.map((item) => ({ ...item, visible: true })))}>Selecionar todas</Button>
-          <Button variant="ghost" size="sm" onClick={() => setDraft(defaultPreferences(columns))}>Restaurar padrão</Button>
+          <Button variant="ghost" size="sm" onClick={() => setDraft(defaults ?? defaultPreferences(columns))}>Restaurar padrão</Button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border">
           {matches.length === 0 && <p className="p-4 text-sm text-muted-foreground">Nenhuma coluna encontrada.</p>}

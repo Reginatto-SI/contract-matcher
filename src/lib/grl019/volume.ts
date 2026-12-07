@@ -14,7 +14,7 @@ export interface ContractTerms {
   erpPaidOn: string | null;
 }
 
-interface ExactVolume {
+export interface ExactVolume {
   numerator: string;
   denominator: string;
 }
@@ -209,4 +209,25 @@ export function contractedKg(terms: ContractTerms | undefined): ExactVolume | nu
 export function displayVolume(value: ExactVolume | null | undefined, unit: "t" | "sc" = "t") {
   const number = volumeNumber(value, unit);
   return number === null ? "—" : `${number.toLocaleString("pt-BR", { maximumFractionDigits: 3, minimumFractionDigits: 3 })} ${unit}`;
+}
+
+/** Soma frações em kg antes do arredondamento para exibição. */
+export function addVolumes(a: ExactVolume, b: ExactVolume): ExactVolume {
+  const left = BigInt(a.denominator);
+  const right = BigInt(b.denominator);
+  let divisor = left;
+  let remainder = right;
+  while (remainder !== 0n) [divisor, remainder] = [remainder, divisor % remainder];
+  return {
+    numerator: (BigInt(a.numerator) * (right / divisor) + BigInt(b.numerator) * (left / divisor)).toString(),
+    denominator: (left * (right / divisor)).toString(),
+  };
+}
+
+export function projectedVolume(summary: ReturnType<typeof volumeSummary> | undefined) {
+  if (!summary || summary.issue || !summary.balance || !summary.draft) return null;
+  return {
+    numerator: (BigInt(summary.balance.numerator) - BigInt(summary.draft.numerator)).toString(),
+    denominator: summary.balance.denominator,
+  };
 }
