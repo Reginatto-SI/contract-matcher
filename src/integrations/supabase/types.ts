@@ -433,6 +433,7 @@ export type Database = {
               p_import_id: string
               p_received_cents: number
               p_bank_entry?: string
+              p_distinct_receipt?: boolean
               p_received_on: string
               p_revision: string
             }
@@ -456,6 +457,7 @@ export type Database = {
       grl019_ofx_context: { Args: { p_accounts: Json }; Returns: Json }
       grl019_ofx_import: { Args: { p_statements: Json }; Returns: Json }
       grl019_ofx_link_manual: { Args: { p_entry_id: string; p_payment_id: string; p_revision: string }; Returns: Json }
+      grl019_ofx_export_state: { Args: { p_revision: string; p_entry_ids: string[] }; Returns: Json }
       grl019_ofx_list: { Args: { p_filter: Json }; Returns: Json }
       grl019_ofx_classify: { Args: { p_id: string; p_non_grain: boolean }; Returns: undefined }
       grl019_registrar_importacao:

@@ -71,6 +71,13 @@
       "when": 1796656154361,
       "tag": "0009_grl019_conciliacao_integrada",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796663972664,
+      "tag": "0010_grl019_revisao_bancaria",
+      "breakpoints": true
     }
   ]
 }

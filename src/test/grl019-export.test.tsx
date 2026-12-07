@@ -7,8 +7,9 @@ import { formatCents } from "@/lib/grl019/money";
 import type { Reconciliation } from "@/lib/grl019/session";
 import { currentReport, demoCurrentImport, demoDate, demoHistory, demoSelection } from "./fixtures/grl019-export";
 
-function openWorkbook(history: readonly Reconciliation[], ids: string[], current?: Parameters<typeof buildGrl019Excel>[3]) {
-  const { filename, bytes } = buildGrl019Excel(history, ids, demoDate, current);
+function openWorkbook(history: readonly Reconciliation[], ids: string[], current?: Parameters<typeof buildGrl019Excel>[3],
+  bankStates?: Parameters<typeof buildGrl019Excel>[4]) {
+  const { filename, bytes } = buildGrl019Excel(history, ids, demoDate, current, bankStates);
   return { filename, bytes, book: XLSX.read(bytes, { cellNF: true }) };
 }
 
@@ -271,7 +272,11 @@ it("exporta cada baixa vinculada uma vez no extrato e mantém o vínculo em toda
   const first = { ...demoHistory[0], bankLink };
   const second = { ...first, id: "manual-vinculada", bankLink: { ...bankLink, origin: "manual" as const } };
   const reversed = { ...first, id: "estornada-vinculada", reversedAt: "2026-12-06T12:00:00Z" };
-  const { book } = openWorkbook(JSON.parse(JSON.stringify([first, second, reversed])), [first.id, second.id]);
+  const reloaded: Reconciliation[] = JSON.parse(JSON.stringify([first, second, reversed]));
+  const ids = [first.id, second.id];
+  const { book } = openWorkbook(reloaded, ids, undefined, {
+    [bankLink.entryId]: { status: "partial", availableCents: 248766, blockedCents: null, reason: null },
+  });
   const detail = book.Sheets["Detalhamento dos contratos"];
   expect([detail.AA6.v, detail.AA7.v, detail.AA8.v, detail.AA9.v]).toEqual(["Extrato OFX", "Extrato OFX", "Manual", "Manual"]);
   expect(detail.AD6).toMatchObject({ t: "s", v: "000002" });
@@ -283,4 +288,23 @@ it("exporta cada baixa vinculada uma vez no extrato e mantém o vínculo em toda
   expect(bankSheet.G7).toBeUndefined();
   expect(bankSheet.I6.v).toBe(2487.66);
   expect(bankSheet.H9.v).toBe(2512.34);
+  expect(bankSheet.O6.v).toBe("Parcialmente conciliado");
+
+  const flagged = openWorkbook(reloaded, ids, undefined, {
+    [bankLink.entryId]: { status: "review", availableCents: null, blockedCents: 248766, reason: "FITID em conflito" },
+  }).book;
+  const flaggedSheet = flagged.Sheets["Extrato bancário conciliado"];
+  expect(flaggedSheet.I6).toBeUndefined();
+  expect(flaggedSheet.O6.v).toBe("Em revisão");
+  expect(flaggedSheet.O7.v).toBe("Em revisão");
+  expect(flaggedSheet.P6.v).toBe(2487.66);
+  expect(flaggedSheet.Q6.v).toBe("FITID em conflito");
+  expect(flaggedSheet.H9.v).toBe(2512.34);
+  expect(flagged.Sheets["Resumo por agricultor"]).toEqual(book.Sheets["Resumo por agricultor"]);
+  expect(flagged.Sheets["Detalhamento dos contratos"]).toEqual(detail);
+
+  const unavailable = openWorkbook(reloaded, ids).book.Sheets["Extrato bancário conciliado"];
+  expect(unavailable.I6).toBeUndefined();
+  expect(unavailable.P6).toBeUndefined();
+  expect(unavailable.O6.v).toBe("Situação indisponível");
 });

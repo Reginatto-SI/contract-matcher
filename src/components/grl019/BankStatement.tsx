@@ -8,9 +8,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { associationReviewMessages, bankCompanyLabel, bankContext, bankError, bankSituations, canUseBankCredit, classifyBankEntry, listBankEntries, type BankAccount, type BankEntry } from "@/lib/grl019/ofx-store";
+import { associationReviewMessages, bankCompanyLabel, bankContext, bankError, bankSituations, canUseBankCredit, classifyBankEntry, listBankEntries, manualBankCandidates, type BankAccount, type BankEntry } from "@/lib/grl019/ofx-store";
 import { cloudErrorMessage } from "@/lib/grl019/history-store";
-import { reconciliationOrigin, snapshotCompanyScope, type Reconciliation } from "@/lib/grl019/session";
+import { reconciliationOrigin, type Reconciliation } from "@/lib/grl019/session";
 import { displayCivil } from "@/lib/grl019/volume";
 import { formatCents } from "@/lib/grl019/money";
 import { OfxImportDialog } from "./OfxImportDialog";
@@ -23,7 +23,8 @@ const columns = [
   { id: "reference", label: "Referência", render: (row: BankEntry) => row.reference ?? "—" },
   { id: "amount", label: "Valor original", render: (row: BankEntry) => formatCents(row.cents) },
   { id: "used", label: "Conciliado", render: (row: BankEntry) => row.cents > 0 ? formatCents(row.usedCents) : "—" },
-  { id: "available", label: "Saldo disponível", render: (row: BankEntry) => row.cents > 0 ? formatCents(row.availableCents) : "—" },
+  { id: "available", label: "Saldo disponível", render: (row: BankEntry) =>
+    row.cents <= 0 ? "—" : row.status === "review" || row.status === "nonGrain" ? "Bloqueado" : formatCents(row.availableCents) },
   { id: "fitid", label: "FITID", render: (row: BankEntry) => row.fitid },
   { id: "nature", label: "Natureza", render: (row: BankEntry) => row.cents > 0 ? "Crédito" : "Débito" },
 ] as const;
@@ -43,7 +44,7 @@ interface Props {
   historyReady: boolean;
   busy: boolean;
   canStart: boolean;
-  onStart: (credit: BankEntry) => void;
+  onStart: (credit: BankEntry, reviewedRevision?: string) => void;
   onAssociate: (credit: BankEntry, payment: Reconciliation) => Promise<void>;
   onReload: () => Promise<void>;
 }
@@ -52,7 +53,7 @@ export function BankStatement({ active, history, revision, historyReady, busy, c
   const [filters, setFilters] = useState(initial);
   const [accounts, setAccounts] = useState<BankAccount[]>([]);
   const [listing, setListing] = useState<{ rows: BankEntry[]; total: number }>();
-  const [details, setDetails] = useState<BankEntry | null>(null);
+  const [details, setDetails] = useState<{ row: BankEntry; reviewRevision?: string } | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [pending, setPending] = useState("");
   const [listError, setListError] = useState("");
@@ -202,11 +203,15 @@ export function BankStatement({ active, history, revision, historyReady, busy, c
               <TableCell className="py-1.5"><div className="flex items-center">
                 {canUseBankCredit(row) && <Button variant="ghost" size="icon" className="size-8" aria-label="Conciliar"
                   title={!canStart ? "Confira o cadastro ou limpe a seleção de contratos antes de conciliar." : "Conciliar"}
-                  disabled={busy || !!pending || loading || !historyReady || !canStart} onClick={() => onStart(row)}>
+                  disabled={busy || !!pending || loading || !historyReady || !canStart || revision === null} onClick={() => {
+                    if (revision === null) return;
+                    if (manualBankCandidates(row, history).length) setDetails({ row, reviewRevision: revision });
+                    else onStart(row);
+                  }}>
                   <Link2 aria-hidden="true" />
                 </Button>}
                 <Button variant="ghost" size="icon" className="size-8" aria-label="Detalhes do lançamento" title="Detalhes do lançamento"
-                  onClick={() => setDetails(row)}><ListChecks aria-hidden="true" /></Button>
+                  onClick={() => setDetails({ row })}><ListChecks aria-hidden="true" /></Button>
                 {(!row.usedCents || row.nonGrain) && <Button variant="ghost" size="icon" className="size-8"
                   aria-label={row.nonGrain ? "Desfazer classificação" : "Marcar fora de grãos"}
                   title={row.nonGrain ? "Desfazer classificação" : "Marcar fora de grãos"}
@@ -228,10 +233,15 @@ export function BankStatement({ active, history, revision, historyReady, busy, c
         <Button size="icon" variant="outline" aria-label="Próxima página" disabled={loading || filters.page >= pages - 1}
           onClick={() => change({ page: filters.page + 1 })}><ChevronRight aria-hidden="true" /></Button>
       </nav>}
-      {details && active && <BankEntryDetails key={details.id} row={details} history={history} ready={historyReady}
-        busy={busy || !!pending || loading} onClose={() => setDetails(null)}
+      {details && active && <BankEntryDetails key={details.row.id} row={details.row} history={history} ready={historyReady}
+        busy={busy || !!pending || loading || (details.reviewRevision !== undefined && details.reviewRevision !== revision)}
+        onClose={() => setDetails(null)}
+        onDistinctReceipt={details.reviewRevision === undefined ? undefined : () => {
+          setDetails(null);
+          onStart(details.row, details.reviewRevision);
+        }}
         onAssociate={async (payment) => {
-          await onAssociate(details, payment);
+          await onAssociate(details.row, payment);
           setDetails(null);
           setNotice("Conciliação manual vinculada ao crédito.");
           setRefresh((n) => n + 1);
@@ -240,33 +250,33 @@ export function BankStatement({ active, history, revision, historyReady, busy, c
   );
 }
 
-function BankEntryDetails({ row, history, ready, busy, onClose, onAssociate }: {
+function BankEntryDetails({ row, history, ready, busy, onClose, onDistinctReceipt, onAssociate }: {
   row: BankEntry;
   history: Reconciliation[];
   ready: boolean;
   busy: boolean;
   onClose: () => void;
+  onDistinctReceipt?: () => void;
   onAssociate: (payment: Reconciliation) => Promise<void>;
 }) {
   const [chosen, setChosen] = useState("");
   const [error, setError] = useState("");
   const [linking, setLinking] = useState(false);
   const linked = history.filter(({ bankLink }) => bankLink?.entryId === row.id);
-  const choices = ready && canUseBankCredit(row) ? history.filter((payment) => !payment.reversedAt && !payment.bankLink
-    && payment.receivedCents <= row.availableCents && payment.allocations.every(({ contract, receivedOn }) =>
-      snapshotCompanyScope(contract) === row.scope && (!receivedOn || receivedOn === row.postedOn))).reverse() : [];
+  const choices = ready ? manualBankCandidates(row, history).reverse() : [];
   const payment = choices.find(({ id }) => id === chosen);
+  const balanceLabel = row.status === "review" || row.status === "nonGrain" ? "bloqueados" : "disponíveis";
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !linking) onClose(); }}>
       <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] max-w-xl overflow-y-auto rounded-xl">
         <DialogHeader>
-          <DialogTitle>Detalhes do lançamento</DialogTitle>
+          <DialogTitle>{onDistinctReceipt ? "Confira a conciliação manual" : "Detalhes do lançamento"}</DialogTitle>
           <DialogDescription>{bankCompanyLabel(row)} · {row.account} · {displayCivil(row.postedOn)} · {bankSituations[row.status]}</DialogDescription>
         </DialogHeader>
         <div className="space-y-1 break-words text-sm">
           <p>{row.memo}</p>
           <p>FITID {row.fitid}{row.reference && ` · Ref. ${row.reference}`}</p>
-          <p>{formatCents(row.cents)} originalmente{row.cents > 0 && ` · ${formatCents(row.usedCents)} conciliados · ${formatCents(row.availableCents)} disponíveis`}</p>
+          <p>{formatCents(row.cents)} originalmente{row.cents > 0 && ` · ${formatCents(row.usedCents)} conciliados · ${formatCents(row.availableCents)} ${balanceLabel}`}</p>
           {row.review && <p>{row.review === "conflict" ? "FITID em conflito" : "Revisar FITID"} · {displayCivil(row.startOn)} a {displayCivil(row.endOn)}
             {" · "}{importTime.format(new Date(row.importedAt))}</p>}
           {row.associationReview && <p>{associationReviewMessages[row.associationReview]}</p>}
@@ -284,6 +294,9 @@ function BankEntryDetails({ row, history, ready, busy, onClose, onAssociate }: {
         </ul> : <p className="text-sm text-muted-foreground">Nenhuma conciliação vinculada.</p>)}
         {!ready && <p className="text-sm text-muted-foreground">Histórico indisponível. Atualize os dados salvos.</p>}
         {choices.length > 0 && <div className="space-y-2 border-t pt-3">
+          {onDistinctReceipt && <p role="alert" className="rounded-md bg-muted p-2 text-sm">
+            Há conciliações manuais compatíveis. Confira o comprovante antes de vincular uma baixa ou registrar outro recebimento.
+          </p>}
           <Label htmlFor="bank-manual">Vincular conciliação manual existente</Label>
           <select id="bank-manual" className={selectClass} value={chosen} disabled={busy || linking}
             onChange={(event) => { setChosen(event.target.value); setError(""); }}>
@@ -302,14 +315,19 @@ function BankEntryDetails({ row, history, ready, busy, onClose, onAssociate }: {
               </li>)}
             </ul>
           </div>}
-          <Button size="sm" disabled={!payment || busy || linking} onClick={async () => {
-            if (!payment || linking) return;
-            setError("");
-            setLinking(true);
-            try { await onAssociate(payment); }
-            catch (cause) { setError(cloudErrorMessage(cause)); }
-            finally { setLinking(false); }
-          }}>Vincular ao crédito</Button>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" disabled={!payment || busy || linking} onClick={async () => {
+              if (!payment || linking) return;
+              setError("");
+              setLinking(true);
+              try { await onAssociate(payment); }
+              catch (cause) { setError(cloudErrorMessage(cause)); }
+              finally { setLinking(false); }
+            }}>Vincular ao crédito</Button>
+            {onDistinctReceipt && <Button size="sm" variant="outline" disabled={busy || linking} onClick={onDistinctReceipt}>
+              É outro recebimento
+            </Button>}
+          </div>
         </div>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </DialogContent>

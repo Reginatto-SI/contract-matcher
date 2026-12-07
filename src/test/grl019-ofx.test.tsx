@@ -187,12 +187,13 @@ it("abre a conciliação com o saldo parcial e exige escolha explícita para vin
   })) };
   api.context.mockResolvedValue({ accounts: [] });
   api.list.mockResolvedValue({ rows: [credit, { ...credit, id: "conflito", status: "review", review: "conflict" }], total: 2 });
-  render(<BankStatement {...statementProps} history={[manual, linked, other]} onStart={onStart} onAssociate={onAssociate} />);
+  const statement = render(<BankStatement {...statementProps} history={[manual, linked, other]} onStart={onStart} onAssociate={onAssociate} />);
   const action = await screen.findByRole("button", { name: "Conciliar" });
   fireEvent.click(action);
-  expect(onStart).toHaveBeenCalledWith(credit);
-  fireEvent.click(screen.getAllByRole("button", { name: "Detalhes do lançamento" })[0]);
-  const dialog = await screen.findByRole("dialog");
+  expect(onStart).not.toHaveBeenCalled();
+  const dialog = await screen.findByRole("dialog", { name: "Confira a conciliação manual" });
+  expect(within(dialog).getByRole("alert")).toHaveTextContent("Há conciliações manuais compatíveis");
+  expect(within(dialog).getByRole("button", { name: "É outro recebimento" })).toBeEnabled();
   expect(within(dialog).getByRole("list", { name: "Conciliações vinculadas" })).toHaveTextContent("Extrato OFX");
   const chooser = within(dialog).getByLabelText("Vincular conciliação manual existente");
   expect(within(chooser).getAllByRole("option")).toHaveLength(2);
@@ -202,4 +203,11 @@ it("abre a conciliação com o saldo parcial e exige escolha explícita para vin
   expect(within(dialog).getByText(/parcelas sem data/)).toBeVisible();
   fireEvent.click(submit);
   await waitFor(() => expect(onAssociate).toHaveBeenCalledWith(credit, manual));
+  expect(onStart).not.toHaveBeenCalled();
+
+  statement.rerender(<BankStatement {...statementProps} history={[linked, other]} onStart={onStart} onAssociate={onAssociate} />);
+  await waitFor(() => expect(action).toBeEnabled());
+  fireEvent.click(action);
+  expect(onStart).toHaveBeenCalledExactlyOnceWith(credit);
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });

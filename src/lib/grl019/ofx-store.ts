@@ -1,6 +1,6 @@
 import { supabase } from "@/integrations/supabase/client";
 import type { Json } from "@/integrations/supabase/types";
-import type { BankReference } from "./session";
+import { snapshotCompanyScope, type BankReference, type Reconciliation } from "./session";
 import type { OfxStatement } from "./ofx";
 
 export type AssociationReview = "ambiguous" | "changed" | "unverified";
@@ -34,6 +34,15 @@ export const bankSituations = {
   debit: "Débito",
 } as const;
 
+export interface BankExportEntry {
+  status: keyof typeof bankSituations;
+  availableCents: number | null;
+  blockedCents: number | null;
+  reason: string | null;
+}
+
+export type BankExportStates = Record<string, BankExportEntry | undefined>;
+
 export interface BankEntry extends BankReference {
   id: string;
   startOn: string;
@@ -53,6 +62,14 @@ export function bankCompanyLabel({ company, scope }: Pick<BankReference, "compan
 
 export function canUseBankCredit(row: BankEntry) {
   return (row.status === "pending" || row.status === "partial") && row.availableCents > 0;
+}
+
+export function manualBankCandidates(row: BankEntry, history: readonly Reconciliation[]) {
+  if (!canUseBankCredit(row)) return [];
+  return history.filter((payment) => !payment.reversedAt && !payment.bankLink
+    && payment.receivedCents > 0 && payment.receivedCents <= row.availableCents && payment.allocations.length > 0
+    && payment.allocations.every(({ contract, receivedOn }) =>
+      snapshotCompanyScope(contract) === row.scope && (receivedOn == null || receivedOn === row.postedOn)));
 }
 
 export async function bankContext(accounts: string[] = []) {

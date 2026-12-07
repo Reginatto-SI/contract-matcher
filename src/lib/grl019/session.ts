@@ -80,7 +80,7 @@ const normalizeCode = (value: string) => normalizeId(value).replace(/^0+(?=\d+$)
 
 export function snapshotCompanyScope(snapshot: Pick<ContractSnapshot, "company" | "companyCode">) {
   const code = normalizeCode(snapshot.companyCode ?? "");
-  return code ? `code:${code}` : `name:${normalizeId(snapshot.company)}`;
+  return code ? `code:${code}` : `name:${normalizeId(snapshot.company ?? "")}`;
 }
 
 export function reconciliationOrigin(payment: Reconciliation) {

@@ -231,3 +231,24 @@ it("carrega o vínculo bancário e mantém as parcelas antigas sem inventar data
   expect(linked.allocations[0]).not.toHaveProperty("receivedOn");
   expect(manual.bankLink).toBeUndefined();
 });
+
+it("verifica o estado bancário selecionado com a sessão e a revisão da exportação", async () => {
+  mockHistory();
+  rpc.mockResolvedValue(state("10"));
+  await loadCloudData();
+  rpc.mockClear();
+
+  const entries = { credit: { status: "review", availableCents: null, blockedCents: 700, reason: "FITID em conflito" } };
+  rpc.mockResolvedValueOnce({ data: { sessionId: "test-session", revision: "10", entries }, error: null });
+  await expect(verifyExportRevision("10", ["credit", "credit"])).resolves.toEqual(entries);
+  expect(rpc).toHaveBeenCalledExactlyOnceWith("grl019_ofx_export_state", { p_revision: "10", p_entry_ids: ["credit"] });
+
+  rpc.mockResolvedValueOnce({ data: { sessionId: "nova-sessao", revision: "10", entries }, error: null });
+  await expect(verifyExportRevision("10", ["credit"])).rejects.toThrow("grl019_forbidden");
+  rpc.mockResolvedValueOnce({ data: null, error: new Error("grl019_history_changed") });
+  await expect(verifyExportRevision("10", ["credit"])).rejects.toThrow("grl019_history_changed");
+
+  rpc.mockRejectedValueOnce(new Error("falha ao consultar extrato")).mockResolvedValueOnce(state("10"));
+  await expect(verifyExportRevision("10", ["credit"])).resolves.toBeUndefined();
+  expect(rpc).toHaveBeenLastCalledWith("grl019_data_revision");
+});

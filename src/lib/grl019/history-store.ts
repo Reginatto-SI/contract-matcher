@@ -1,4 +1,5 @@
 import { supabase } from "@/integrations/supabase/client";
+import type { BankExportStates } from "./ofx-store";
 import { GRL019_LAYOUT } from "./layout";
 import type { Grl019Contrato } from "./parse";
 import type { Grl019Report, ReportColumn } from "./report";
@@ -13,6 +14,7 @@ const serverMessages: Record<string, string> = {
   grl019_ofx_balance: "O saldo bancário disponível não comporta este valor. Confira o extrato.",
   grl019_ofx_scope: "A conciliação deve pertencer à cooperativa vinculada à conta bancária.",
   grl019_ofx_date: "A data de recebimento diverge da data do crédito no extrato.",
+  grl019_ofx_manual_review: "Há conciliações manuais compatíveis. Confira o comprovante e revise o crédito no extrato.",
   grl019_ofx_manual: "A conciliação manual está estornada, vinculada ou indisponível.",
   grl019_invalid_received_date: "Informe uma data válida de recebimento bancário.",
   grl019_forbidden: "Sessão da equipe expirada. Entre novamente com a senha.",
@@ -138,9 +140,23 @@ export async function loadCloudData() {
   return { rows, latest, revision, shared: after.shared };
 }
 
-export async function verifyExportRevision(revision: string) {
+export async function verifyExportRevision(revision: string, entryIds: string[] = []): Promise<BankExportStates | undefined> {
   const previous = cached;
   if (!previous || previous.revision !== revision) throw new Error("grl019_history_incomplete");
+  if (entryIds.length) {
+    const { data, error } = await supabase.rpc("grl019_ofx_export_state", {
+      p_revision: revision, p_entry_ids: [...new Set(entryIds)],
+    }).then((response) => response, (error: unknown) => ({ data: null, error }));
+    if (cloudNeedsReload(error)) throw error;
+    const bank = data as unknown as { sessionId: string; revision: string; entries: BankExportStates } | null;
+    if (!error && bank?.sessionId && bank.revision) {
+      if (bank.sessionId !== previous.sessionId) throw new Error("grl019_forbidden");
+      if (cached !== previous || bank.revision !== revision) throw new Error("grl019_history_changed");
+      return bank.entries;
+    }
+    // A exportação financeira ainda exige a conferência da sessão e da revisão.
+    // Sem leitura bancária verificável, o Excel sinaliza situação indisponível.
+  }
   const current = await readCloudState().catch((error: unknown) => {
     if (cloudNeedsReload(error)) throw error;
     throw new Error("grl019_export_unverified");
@@ -153,11 +169,11 @@ export async function verifyExportRevision(revision: string) {
 
 type Confirmed = Pick<Reconciliation, "confirmedAt" | "allocations" | "reversedAt" | "bankLink"> & { revision: string };
 
-export async function confirmOnServer(payment: Omit<Reconciliation, "confirmedAt">, importId: string, revision: string, receivedOn: string, bankEntryId?: string) {
+export async function confirmOnServer(payment: Omit<Reconciliation, "confirmedAt">, importId: string, revision: string, receivedOn: string, bankEntryId?: string, distinctReceipt = false) {
   const previous = cached;
   const { data, error } = await supabase.rpc("grl019_confirmar", {
     p_id: payment.id, p_received_cents: payment.receivedCents, p_import_id: importId, p_revision: revision, p_received_on: receivedOn,
-    ...(bankEntryId && { p_bank_entry: bankEntryId }),
+    ...(bankEntryId && { p_bank_entry: bankEntryId, p_distinct_receipt: distinctReceipt }),
     p_allocations: payment.allocations.map(({ contract, brlCents, units, ptaxMicros }) => ({ key: contract.key, brlCents, units, ptaxMicros })),
   });
   if (error) throw error;

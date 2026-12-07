@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import Grl019 from "@/pages/Grl019";
 import type { BankEntry } from "@/lib/grl019/ofx-store";
 import type { Reconciliation } from "@/lib/grl019/session";
-import { demoCurrentImport } from "./fixtures/grl019-export";
+import { demoCurrentImport, demoHistory } from "./fixtures/grl019-export";
 
 const api = vi.hoisted(() => ({ load: vi.fn(), confirm: vi.fn(), list: vi.fn(), reverse: vi.fn() }));
 vi.mock("@/lib/grl019/history-store", async (original) => ({
@@ -24,8 +24,14 @@ it("abre a conciliação pelo extrato, restringe a cooperativa, confirma uma par
     nonGrain: false, associationReview: null, startOn: "2026-12-01", endOn: "2026-12-04", importedAt: "2026-12-05T12:00:00Z",
   };
   let used = 0;
+  const manual: Reconciliation = {
+    ...demoHistory[0], receivedCents: 30000, allocations: [{
+      ...demoHistory[0].allocations[0], brlCents: 30000, units: 30000, receivedOn: credit.postedOn,
+      contract: { ...demoHistory[0].allocations[0].contract, contract: demoCurrentImport.report.contratos[0].contrato },
+    }],
+  };
   api.load.mockResolvedValue({
-    rows: [], latest: { ...demoCurrentImport, id: "importacao-teste", importedAt: "2026-12-05T12:00:00Z" },
+    rows: [manual], latest: { ...demoCurrentImport, id: "importacao-teste", importedAt: "2026-12-05T12:00:00Z" },
     revision: "16", shared: [],
   });
   api.list.mockImplementation(async () => ({
@@ -51,6 +57,10 @@ it("abre a conciliação pelo extrato, restringe a cooperativa, confirma uma par
   const action = await screen.findByRole("button", { name: "Conciliar" });
   await waitFor(() => expect(action).toBeEnabled());
   fireEvent.click(action);
+  const review = await screen.findByRole("dialog", { name: "Confira a conciliação manual" });
+  expect(api.confirm).not.toHaveBeenCalled();
+  expect(within(review).getByLabelText("Vincular conciliação manual existente")).toHaveValue("");
+  fireEvent.click(within(review).getByRole("button", { name: "É outro recebimento" }));
   expect(screen.getByRole("tab", { name: "Contratos" })).toHaveAttribute("aria-selected", "true");
   expect(screen.getByLabelText("Valor recebido (R$)")).toHaveValue("900,00");
   expect(screen.getByLabelText("Recebimento bancário")).toHaveValue(credit.postedOn);
@@ -66,7 +76,7 @@ it("abre a conciliação pelo extrato, restringe a cooperativa, confirma uma par
   fireEvent.click(screen.getByRole("button", { name: "Confirmar conciliação" }));
   await waitFor(() => expect(api.confirm).toHaveBeenCalledWith(expect.objectContaining({
     receivedCents: 30000, allocations: [expect.objectContaining({ brlCents: 30000 })],
-  }), "importacao-teste", "16", credit.postedOn, credit.id));
+  }), "importacao-teste", "16", credit.postedOn, credit.id, true));
   await screen.findByText("Parcialmente conciliado", { selector: "div.inline-flex" });
   expect(screen.getByLabelText("Pesquisar extrato")).toHaveValue("grãos");
 
@@ -74,11 +84,12 @@ it("abre a conciliação pelo extrato, restringe a cooperativa, confirma uma par
   fireEvent.click(screen.getByRole("button", { name: /Histórico/ }));
   const history = await screen.findByRole("dialog");
   expect(within(history).getByText(/Extrato OFX.*FITID 000741/)).toBeVisible();
-  fireEvent.click(within(history).getByRole("button", { name: "Estornar" }));
+  const ofx = within(history).getByText(/Extrato OFX.*FITID 000741/).closest("li")!;
+  fireEvent.click(within(ofx).getByRole("button", { name: "Estornar" }));
   const confirmation = await screen.findByRole("alertdialog");
   fireEvent.click(within(confirmation).getByRole("button", { name: "Estornar conciliação" }));
   await within(history).findByText(/Estornada em/);
   fireEvent.keyDown(history, { key: "Escape" });
   tab("Extrato bancário");
   await screen.findByText("Pendente", { selector: "div.inline-flex" });
-});
+}, 10_000);

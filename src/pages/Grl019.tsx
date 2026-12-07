@@ -66,6 +66,7 @@ export default function Grl019() {
   const [tab, setTab] = useState("contracts");
   const [bankVisited, setBankVisited] = useState(false);
   const [bankCredit, setBankCredit] = useState<BankEntry | null>(null);
+  const [reviewedBankRevision, setReviewedBankRevision] = useState<string>();
   const [storedImport, setStoredImport] = useState<StoredImport | null>(null);
   const report = storedImport?.report ?? null;
   const [importOpen, setImportOpen] = useState(false);
@@ -322,8 +323,9 @@ export default function Grl019() {
     });
   }
 
-  function startBankReconciliation(credit: BankEntry) {
-    if (!canUseBankCredit(credit) || cloud !== "ready" || !storedImport?.keys || confirming.current) return;
+  function startBankReconciliation(credit: BankEntry, reviewedRevision?: string) {
+    if (!canUseBankCredit(credit) || cloud !== "ready" || !storedImport?.keys || confirming.current
+      || (reviewedRevision !== undefined && reviewedRevision !== revision)) return;
     if (bankCredit?.id !== credit.id || !selected.size) {
       clearSelection();
       setPtaxText("");
@@ -332,11 +334,13 @@ export default function Grl019() {
       setReceivedOn(credit.postedOn);
     }
     setBankCredit(credit);
+    setReviewedBankRevision(reviewedRevision);
     setTab("contracts");
   }
 
   function clearBankCredit() {
     setBankCredit(null);
+    setReviewedBankRevision(undefined);
     clearSelection();
     setReference("");
     setReceivedOn(todayCuiaba());
@@ -353,6 +357,7 @@ export default function Grl019() {
     try {
       await linkManualOnServer(credit.id, payment.id, revision);
       await loadFromCloud();
+      if (bankCredit?.id === credit.id) clearBankCredit();
     } catch (error) {
       if (cloudNeedsReload(error)) setCloud("error");
       throw error;
@@ -368,14 +373,18 @@ export default function Grl019() {
     confirming.current = true;
     setSaving(true);
     // Nova tentativa do mesmo pagamento reutiliza a id: o servidor não grava duas vezes.
-    const signature = JSON.stringify([storedImport.id, revision, referenciaCents, receivedOn, bankCredit?.id, distribution.allocations]);
+    const distinctReceipt = !!bankCredit && reviewedBankRevision === revision;
+    const signature = JSON.stringify([storedImport.id, revision, referenciaCents, receivedOn, bankCredit?.id, distinctReceipt, distribution.allocations]);
     if (pendingPayment.current?.signature !== signature) pendingPayment.current = { signature, id: crypto.randomUUID() };
     const draft = { id: pendingPayment.current.id, receivedCents: referenciaCents, allocations: distribution.allocations };
     let confirmed: Awaited<ReturnType<typeof confirmOnServer>>;
     try {
-      confirmed = await confirmOnServer(draft, storedImport.id, revision, receivedOn, bankCredit?.id);
+      confirmed = await confirmOnServer(draft, storedImport.id, revision, receivedOn, bankCredit?.id, distinctReceipt);
     } catch (error) {
       if (cloudNeedsReload(error)) setCloud("error");
+      if (bankCredit && error && typeof error === "object" && "message" in error && error.message === "grl019_ofx_manual_review") {
+        setTab("bank");
+      }
       toast({ title: "Conciliação não confirmada", description: cloudErrorMessage(error), variant: "destructive" });
       return;
     } finally {
@@ -401,8 +410,10 @@ export default function Grl019() {
     setExporting(true);
     try {
       const { downloadGrl019Excel } = await import("@/lib/grl019/export-xlsx");
-      await verifyExportRevision(revision);
-      if (!request?.signal.aborted) downloadGrl019Excel(history, ids, storedImport);
+      const selectedIds = new Set(ids);
+      const entryIds = history.flatMap(({ id, bankLink }) => selectedIds.has(id) && bankLink ? [bankLink.entryId] : []);
+      const bankStates = await verifyExportRevision(revision, entryIds);
+      if (!request?.signal.aborted) downloadGrl019Excel(history, ids, storedImport, bankStates);
     } catch (error) {
       if (request?.signal.aborted) return;
       if (cloudNeedsReload(error)) setCloud("error");

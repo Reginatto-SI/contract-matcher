@@ -691,9 +691,9 @@ try {
   assert.equal(blockedLegacy.status, "review");
   assert.equal(multi.status, "pending");
   assert.equal(multi.availableCents, 12000);
-  const confirmBank = async (id, credit, amount, lines, rev, date = statementDay) => auth(
+  const confirmBank = async (id, credit, amount, lines, rev, date = statementDay, distinct) => auth(
     `SELECT public.grl019_confirmar(${literal(id)}, ${amount}, ${literal(lines)}::jsonb,
-      ${literal(integratedId)}, ${literal(rev ?? await revision())}, ${literal(date)}, ${literal(credit.id)});`).then(JSON.parse);
+      ${literal(integratedId)}, ${literal(rev ?? await revision())}, ${literal(date)}, ${literal(credit.id)}${distinct === undefined ? "" : ", " + distinct});`).then(JSON.parse);
   const linkManual = async (id, credit, rev) => auth(`SELECT public.grl019_ofx_link_manual(
     ${literal(credit.id)}, ${literal(id)}, ${literal(rev ?? await revision())});`).then(JSON.parse);
   await assert.rejects(confirmBank("int-block-debit", debit, 10, [allocation(bankBrl, 10)]), /grl019_ofx_unavailable/);
@@ -808,6 +808,81 @@ try {
   await assert.rejects(auth("SELECT grl019_private.grl019_confirmar(NULL,NULL,NULL,NULL,NULL,NULL);"), /permission denied/);
   await assert.rejects(auth("SELECT public.grl019_confirmar(NULL,NULL,NULL,NULL,NULL);"), /permission denied/);
 
+  // O pagamento legado antecede a migration e conserva o snapshot sem data.
+  await sql(`INSERT INTO public.grl019_conciliacoes (id, received_cents, allocations)
+    SELECT 'ref-legacy-manual', received_cents, allocations FROM public.grl019_conciliacoes WHERE id = 'legacy-payment';`);
+  await sql(await readFile(new URL("../drizzle/migrations/0010_grl019_revisao_bancaria.sql", import.meta.url), "utf8"), true);
+  assert.equal(await sql("SELECT to_regprocedure('public.grl019_confirmar(text,bigint,jsonb,uuid,text,text,uuid)') IS NULL;"), "t");
+  await assert.rejects(auth("SELECT public.grl019_confirmar(NULL,NULL,NULL,NULL,NULL);"), /permission denied/);
+
+  const previousManual = await confirm("ref-active-manual", 3000, [allocation(bankBrl, 3000)], integratedId, await revision(), statementDay);
+  const manualSnapshots = await sql("SELECT allocations FROM public.grl019_conciliacoes WHERE id = 'ref-active-manual';");
+  const matchingStatement = bankFile(accountsOfx[0], [rowOfx("ref-link-credit", 6000), rowOfx("ref-equal-credit", 3000)]);
+  assert.deepEqual(await ofxImport([matchingStatement]), { new: 2, duplicates: 0, review: 0 });
+  await ofxImport([bankFile("000-SINT-MANUAL-LEGADO", [rowOfx("ref-legacy-credit", 4000)])]);
+  const pendingLink = await bankRow("ref-link-credit");
+  const equalCredit = await bankRow("ref-equal-credit");
+  const legacyCredit = await bankRow("ref-legacy-credit");
+
+  const reviewRevision = await revision();
+  await assert.rejects(confirmBank("ref-unreviewed", equalCredit, 3000, [allocation(bankBrl, 3000)],
+    reviewRevision), /grl019_ofx_manual_review/);
+  await assert.rejects(confirmBank("ref-partial-unreviewed", pendingLink, 100, [allocation(bankBrl, 100)],
+    reviewRevision, statementDay, false), /grl019_ofx_manual_review/);
+  await assert.rejects(confirmBank("ref-legacy-unreviewed", legacyCredit, 100, [allocation(legacyKey, 100)],
+    reviewRevision), /grl019_ofx_manual_review/);
+  assert.equal(await revision(), reviewRevision);
+  assert.equal(await sql("SELECT count(*) FROM public.grl019_conciliacoes WHERE id IN ('ref-unreviewed','ref-partial-unreviewed','ref-legacy-unreviewed');"), "0");
+
+  const distinct = await confirmBank("ref-distinct", equalCredit, 3000, [allocation(bankBrl, 3000)],
+    reviewRevision, statementDay, true);
+  assert.deepEqual(await confirmBank("ref-distinct", equalCredit, 3000, [allocation(bankBrl, 3000)],
+    reviewRevision, statementDay, true), distinct);
+  assert.equal(distinct.allocations[0].financialBalanceUnits, previousManual.allocations[0].financialBalanceUnits - 3000);
+  assert.equal((await bankRow("ref-equal-credit")).status, "reconciled");
+  await assert.rejects(confirmBank("ref-old-review", pendingLink, 3000, [allocation(bankBrl, 3000)],
+    reviewRevision, statementDay, true), /grl019_history_changed/);
+
+  const linkRevision = await revision();
+  const linking = auth(`BEGIN; SELECT public.grl019_ofx_link_manual(${literal(pendingLink.id)}, 'ref-active-manual',
+    ${literal(linkRevision)}); ${queuedWrites(1)} COMMIT;`);
+  await waitForGrantedLock();
+  const [linked, deniedNewPayment] = await Promise.allSettled([linking, confirmBank("ref-racing-new", pendingLink, 3000,
+    [allocation(bankBrl, 3000)], linkRevision, statementDay, true)]);
+  assert.equal(linked.status, "fulfilled", linked.reason?.message);
+  assert.equal(deniedNewPayment.status, "rejected");
+  assert.match(deniedNewPayment.reason.message, /grl019_history_changed/);
+  assert.equal(await sql("SELECT count(*) FROM public.grl019_conciliacoes WHERE id = 'ref-racing-new';"), "0");
+  assert.equal(await sql("SELECT allocations FROM public.grl019_conciliacoes WHERE id = 'ref-active-manual';"), manualSnapshots);
+  await linkManual("ref-legacy-manual", legacyCredit);
+  assert.equal(await sql("SELECT allocations->0 ? 'receivedOn' FROM public.grl019_conciliacoes WHERE id = 'ref-legacy-manual';"), "f");
+
+  const exportRevision = await revision();
+  const exportSql = (rev) => `SELECT public.grl019_ofx_export_state(${literal(rev)},
+    ARRAY[${literal(pendingLink.id)}::uuid, ${literal(equalCredit.id)}::uuid]);`;
+  const beforeConflict = JSON.parse(await auth(exportSql(exportRevision)));
+  assert.equal(beforeConflict.sessionId, session);
+  assert.equal(beforeConflict.revision, exportRevision);
+  assert.deepEqual(beforeConflict.entries[pendingLink.id], {
+    status: "partial", reason: null, availableCents: 3000, blockedCents: null,
+  });
+  assert.deepEqual(beforeConflict.entries[equalCredit.id], {
+    status: "reconciled", reason: null, availableCents: 0, blockedCents: null,
+  });
+  const bankHistoryBefore = await auth("SELECT grl019_ofx_vinculos FROM public.grl019_ofx_vinculos WHERE reconciliation_id = 'ref-active-manual';");
+  await ofxImport([bankFile(accountsOfx[0], [rowOfx("ref-link-credit", 7000)])]);
+  assert.equal(await revision(), exportRevision);
+  const afterConflict = JSON.parse(await auth(exportSql(exportRevision)));
+  assert.deepEqual(afterConflict.entries[pendingLink.id], {
+    status: "review", reason: "FITID em conflito", availableCents: null, blockedCents: 3000,
+  });
+  assert.deepEqual(afterConflict.entries[equalCredit.id], beforeConflict.entries[equalCredit.id]);
+  assert.equal(await auth("SELECT grl019_ofx_vinculos FROM public.grl019_ofx_vinculos WHERE reconciliation_id = 'ref-active-manual';"), bankHistoryBefore);
+  assert.equal(await sql("SELECT allocations FROM public.grl019_conciliacoes WHERE id = 'ref-active-manual';"), manualSnapshots);
+  await assert.rejects(auth(exportSql(reviewRevision)), /grl019_history_changed/);
+  await assert.rejects(role("authenticated", exportSql(exportRevision), claims(oldSession)), /grl019_forbidden/);
+  await assert.rejects(role("anon", exportSql(exportRevision)), /permission denied/);
+
   const globalAttempts = await Promise.all(Array.from({ length: 36 }, (_, index) =>
     service(`SELECT public.grl019_begin_team_login('${generation}', 'unique-${index}');`)));
   assert.equal(globalAttempts.filter(Boolean).length, 33);
@@ -832,12 +907,13 @@ try {
   assert.equal(await auth("SELECT public.grl019_session_ok();"), "f");
   assert.equal(await role("authenticated", "SELECT public.grl019_session_ok();", claims(session, { app_metadata: { pwv: nextGeneration } })), "f");
   await assert.rejects(auth("SELECT public.grl019_data_revision();"), /grl019_forbidden/);
+  await assert.rejects(auth(exportSql(exportRevision)), /grl019_forbidden/);
   assert.equal(await auth("SELECT count(*) FROM public.grl019_imports;"), "0");
   assert.equal(await auth("SELECT count(*) FROM public.grl019_pendencias;"), "0");
   await assert.rejects(auth("SELECT public.grl019_catalog_page('');"), /grl019_forbidden/);
   await assert.rejects(service(`SELECT public.grl019_finish_team_login('${generation}', ${attempt}, '${user}', gen_random_uuid());`),
     /grl019_login_disabled/);
-  console.log("Postgres 17 isolado: migrations legadas e incremental, RLS, revogação, rate limit concorrente, cadastro consolidado, datas e volume financeiro em BRL e USD, estornos, concorrência e importação OFX de 988 lançamentos, conciliação bancária integrada e vínculos manuais aprovados.");
+  console.log("Postgres 17 isolado: migrations legadas e incremental, RLS, revogação, rate limit concorrente, cadastro consolidado, datas e volume financeiro em BRL e USD, estornos, concorrência e importação OFX de 988 lançamentos, conciliação bancária integrada e vínculos manuais, salvaguarda de dupla baixa e leitura de revisão bancária aprovados.");
 } finally {
   await docker(["stop", container]).catch(() => undefined);
 }
