@@ -34,13 +34,14 @@ interface Props {
   onPtax: (contract: Grl019Contrato, text: string) => void;
   imported: boolean;
   compact?: boolean;
+  showTrading?: boolean;
   editingDisabled?: boolean;
   sourceColumns?: ReportColumn[];
   history?: Reconciliation[];
 }
 
 export function ContractsTable({
-  rows, columns, page, onPageChange, sort, onSort, ptaxOverrides, onSelect, onAmount, onPtax, imported, compact, editingDisabled, sourceColumns, history,
+  rows, columns, page, onPageChange, sort, onSort, ptaxOverrides, onSelect, onAmount, onPtax, imported, compact, showTrading, editingDisabled, sourceColumns, history,
 }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const [viewportWidth, setViewportWidth] = useState(0);
@@ -212,6 +213,9 @@ export function ContractsTable({
                             {column.id === "workspace:party" && <>
                               <span className="block truncate">{row.contrato.agricultor || "—"}</span>
                               <span className="block truncate text-xs text-muted-foreground">{row.terms?.product || "—"}</span>
+                              {showTrading && <span className="block truncate text-xs font-medium" title={row.contrato.trading ?? undefined}>
+                                {row.contrato.trading}
+                              </span>}
                             </>}
                             {column.id === "workspace:terms" && <>
                               <span className="block whitespace-nowrap">{displayVolume(row.volume?.contracted)}</span>

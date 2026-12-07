@@ -9,11 +9,11 @@ import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { associationReviewMessages, bankCompanyLabel, bankContext, bankError, bankSituations, canUseBankCredit, classifyBankEntry, listBankEntries, manualBankCandidates, type BankAccount, type BankEntry } from "@/lib/grl019/ofx-store";
-import { cloudErrorMessage } from "@/lib/grl019/history-store";
 import { reconciliationOrigin, type Reconciliation } from "@/lib/grl019/session";
 import { cn } from "@/lib/utils";
 import { displayCivil } from "@/lib/grl019/volume";
 import { formatCents } from "@/lib/grl019/money";
+import { ManualBankLink } from "./ManualBankLink";
 import { OfxImportDialog } from "./OfxImportDialog";
 
 const columns = [
@@ -50,7 +50,7 @@ interface Props {
   historyLoading?: boolean;
   busy: boolean;
   canStart: boolean;
-  onStart: (credit: BankEntry, reviewedRevision?: string) => void;
+  onStart: (credit: BankEntry) => void;
   onAssociate: (credit: BankEntry, payment: Reconciliation) => Promise<void>;
   onReload: () => Promise<void>;
   onStatementChange?: (entryId?: string) => void;
@@ -62,7 +62,7 @@ export function BankStatement({ active, queue = false, selectedId, selectedTradi
   const fieldPrefix = queue ? "queue" : "bank";
   const [accounts, setAccounts] = useState<BankAccount[]>([]);
   const [listing, setListing] = useState<{ rows: BankEntry[]; total: number }>();
-  const [details, setDetails] = useState<{ row: BankEntry; reviewRevision?: string } | null>(null);
+  const [details, setDetails] = useState<BankEntry | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [pending, setPending] = useState("");
   const [listError, setListError] = useState("");
@@ -117,8 +117,7 @@ export function BankStatement({ active, queue = false, selectedId, selectedTradi
 
   function selectCredit(row: BankEntry) {
     if (revision === null || loading || busy || !historyReady || !canStart || !canUseBankCredit(row)) return;
-    if (manualBankCandidates(row, history).length) setDetails({ row, reviewRevision: revision });
-    else onStart(row);
+    onStart(row);
   }
 
   async function classify(row: BankEntry) {
@@ -248,7 +247,7 @@ export function BankStatement({ active, queue = false, selectedId, selectedTradi
               </span>
             </button>
             <Button variant="ghost" size="icon" className="absolute right-1 top-1 size-8" aria-label={`Detalhes do recebimento ${row.memo}`}
-              title="Detalhes do recebimento" onClick={() => setDetails({ row })}><ListChecks aria-hidden="true" /></Button>
+              title="Detalhes do recebimento" onClick={() => setDetails(row)}><ListChecks aria-hidden="true" /></Button>
           </li>
         ))}
       </ul> : <div className="overflow-x-auto" aria-busy={loading}>
@@ -277,7 +276,7 @@ export function BankStatement({ active, queue = false, selectedId, selectedTradi
                   <Link2 aria-hidden="true" />
                 </Button>}
                 <Button variant="ghost" size="icon" className="size-8" aria-label="Detalhes do lançamento" title="Detalhes do lançamento"
-                  onClick={() => setDetails({ row })}><ListChecks aria-hidden="true" /></Button>
+                  onClick={() => setDetails(row)}><ListChecks aria-hidden="true" /></Button>
                 {(!row.usedCents || row.nonGrain) && <Button variant="ghost" size="icon" className="size-8"
                   aria-label={row.nonGrain ? "Desfazer classificação" : "Marcar fora de grãos"}
                   title={row.nonGrain ? "Desfazer classificação" : "Marcar fora de grãos"}
@@ -299,15 +298,10 @@ export function BankStatement({ active, queue = false, selectedId, selectedTradi
         <Button size="icon" variant="outline" aria-label="Próxima página" disabled={loading || filters.page >= pages - 1}
           onClick={() => change({ page: filters.page + 1 })}><ChevronRight aria-hidden="true" /></Button>
       </nav>}
-      {details && active && <BankEntryDetails key={details.row.id} row={details.row} history={history} ready={historyReady}
-        busy={busy || !!pending || loading || (details.reviewRevision !== undefined && details.reviewRevision !== revision)}
-        onClose={() => setDetails(null)}
-        onDistinctReceipt={details.reviewRevision === undefined ? undefined : () => {
-          setDetails(null);
-          onStart(details.row, details.reviewRevision);
-        }}
+      {details && active && <BankEntryDetails key={details.id} row={details} history={history} ready={historyReady}
+        busy={busy || !!pending || loading} onClose={() => setDetails(null)}
         onAssociate={async (payment) => {
-          await onAssociate(details.row, payment);
+          await onAssociate(details, payment);
           setDetails(null);
           setNotice("Conciliação manual vinculada ao crédito.");
           setRefresh((n) => n + 1);
@@ -316,27 +310,22 @@ export function BankStatement({ active, queue = false, selectedId, selectedTradi
   );
 }
 
-function BankEntryDetails({ row, history, ready, busy, onClose, onDistinctReceipt, onAssociate }: {
+function BankEntryDetails({ row, history, ready, busy, onClose, onAssociate }: {
   row: BankEntry;
   history: Reconciliation[];
   ready: boolean;
   busy: boolean;
   onClose: () => void;
-  onDistinctReceipt?: () => void;
   onAssociate: (payment: Reconciliation) => Promise<void>;
 }) {
-  const [chosen, setChosen] = useState("");
-  const [error, setError] = useState("");
-  const [linking, setLinking] = useState(false);
   const linked = history.filter(({ bankLink }) => bankLink?.entryId === row.id);
   const choices = ready ? manualBankCandidates(row, history).reverse() : [];
-  const payment = choices.find(({ id }) => id === chosen);
   const balanceLabel = row.status === "review" || row.status === "nonGrain" ? "bloqueados" : "disponíveis";
   return (
-    <Dialog open onOpenChange={(open) => { if (!open && !linking) onClose(); }}>
+    <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
       <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] max-w-xl overflow-y-auto rounded-xl">
         <DialogHeader>
-          <DialogTitle>{onDistinctReceipt ? "Confira a conciliação manual" : "Detalhes do lançamento"}</DialogTitle>
+          <DialogTitle>Detalhes do lançamento</DialogTitle>
           <DialogDescription>{bankCompanyLabel(row)} · {row.account} · {displayCivil(row.postedOn)} · {bankSituations[row.status]}</DialogDescription>
         </DialogHeader>
         <div className="space-y-1 break-words text-sm">
@@ -359,43 +348,7 @@ function BankEntryDetails({ row, history, ready, busy, onClose, onDistinctReceip
           </li>)}
         </ul> : <p className="text-sm text-muted-foreground">Nenhuma conciliação vinculada.</p>)}
         {!ready && <p className="text-sm text-muted-foreground">Histórico indisponível. Atualize os dados salvos.</p>}
-        {choices.length > 0 && <div className="space-y-2 border-t pt-3">
-          {onDistinctReceipt && <p role="alert" className="rounded-md bg-muted p-2 text-sm">
-            Há conciliações manuais compatíveis. Confira o comprovante antes de vincular uma baixa ou registrar outro recebimento.
-          </p>}
-          <Label htmlFor="bank-manual">Vincular conciliação manual existente</Label>
-          <select id="bank-manual" className={selectClass} value={chosen} disabled={busy || linking}
-            onChange={(event) => { setChosen(event.target.value); setError(""); }}>
-            <option value="">Selecione uma conciliação</option>
-            {choices.map((item) => <option key={item.id} value={item.id}>
-              {formatCents(item.receivedCents)} · {importTime.format(new Date(item.confirmedAt))} · MX {item.allocations.map(({ contract }) => contract.contract).join(", ")}
-            </option>)}
-          </select>
-          {payment && <div className="space-y-1 text-xs text-muted-foreground">
-            <p>{payment.allocations.some(({ receivedOn }) => !receivedOn) && "O histórico tem parcelas sem data de recebimento. "}
-              Confira o comprovante e os contratos antes de vincular. Os saldos contratuais permanecem os mesmos.</p>
-            <ul className="max-h-24 overflow-y-auto">
-              {payment.allocations.map(({ contract, brlCents, receivedOn }) => <li key={contract.key}>
-                MX {contract.contract}{contract.clientContract && ` · Cliente ${contract.clientContract}`} · {contract.trading}
-                {" · "}{formatCents(brlCents)} · {receivedOn ? displayCivil(receivedOn) : "Sem data"}
-              </li>)}
-            </ul>
-          </div>}
-          <div className="flex flex-wrap gap-2">
-            <Button size="sm" disabled={!payment || busy || linking} onClick={async () => {
-              if (!payment || linking) return;
-              setError("");
-              setLinking(true);
-              try { await onAssociate(payment); }
-              catch (cause) { setError(cloudErrorMessage(cause)); }
-              finally { setLinking(false); }
-            }}>Vincular ao crédito</Button>
-            {onDistinctReceipt && <Button size="sm" variant="outline" disabled={busy || linking} onClick={onDistinctReceipt}>
-              É outro recebimento
-            </Button>}
-          </div>
-        </div>}
-        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        {choices.length > 0 && <ManualBankLink choices={choices} busy={busy} onAssociate={onAssociate} />}
       </DialogContent>
     </Dialog>
   );

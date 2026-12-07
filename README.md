@@ -79,9 +79,9 @@ O objetivo aprovado é substituir a alternância entre abas durante a operação
 | 10.2 | Identificação determinística de pagadores e associações persistentes validadas | Planejada; padrões reais e identidade a validar |
 | 10.3 | Sugestões de correspondência exata e combinada, parciais e alternativas ambíguas | Planejada; depende da 10.2 homologada |
 
-Em `/grl019`, a aba **Conciliação** abre a fila de créditos pendentes ou parciais. Selecione um crédito e escolha a trading pagadora no cadastro daquela cooperativa. A tabela usa o contrato cliente como identificador principal, permite editar valores e PTAX por parcela e mostra os saldos projetados. O rodapé separa a utilização do crédito da quitação dos contratos. **Contratos** mantém a conciliação manual e **Extrato completo** mantém a administração bancária. A Central usa as RPCs da cadeia até 0010.
+Em `/grl019`, a aba **Conciliação** abre a fila de créditos pendentes ou parciais. Selecione um crédito para ver imediatamente os contratos elegíveis da cooperativa. A trading é um filtro opcional até a primeira seleção de contrato. Baixas manuais compatíveis aparecem em um aviso no painel e são conferidas antes da confirmação financeira. A tabela usa o contrato cliente como identificador principal, permite editar valores e PTAX por parcela e mostra os saldos projetados. O rodapé separa a utilização do crédito da quitação dos contratos. **Contratos** mantém a conciliação manual e **Extrato completo** mantém a administração bancária. A Central usa as RPCs da cadeia até 0010.
 
-Evidências com dados sintéticos em [1366×768](docs/evidencias/grl019-fase10-1/central-1366x768.png) e [1920×1080](docs/evidencias/grl019-fase10-1/central-1920x1080.png).
+Evidências com dados sintéticos em [1366×768](docs/evidencias/grl019-fase10-1/fluxo-direto-1366x768.png) e [1920×1080](docs/evidencias/grl019-fase10-1/fluxo-direto-1920x1080.png).
 
 Ver [PRD-06, seção 14](docs/PRD/PRD-06%20%E2%80%94%20Concilia%C3%A7%C3%A3o%20Banc%C3%A1ria%20GRL019%20%28V1%29.md#14-fase-10--central-de-conciliação-assistida) e [roadmap.md](roadmap.md). Nenhuma nova regra de PTAX automática está homologada: usar taxa negociada informada por parcela e manter o cálculo existente. Uma taxa implícita só poderá ser avaliada quando houver evidência independente do montante USD liquidado.
 

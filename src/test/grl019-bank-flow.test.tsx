@@ -8,10 +8,10 @@ import type { Reconciliation } from "@/lib/grl019/session";
 import { workspaceCredit, workspaceReport } from "./fixtures/grl019-workspace";
 import { demoCurrentImport, demoHistory } from "./fixtures/grl019-export";
 
-const api = vi.hoisted(() => ({ load: vi.fn(), confirm: vi.fn(), list: vi.fn(), reverse: vi.fn() }));
+const api = vi.hoisted(() => ({ load: vi.fn(), confirm: vi.fn(), list: vi.fn(), reverse: vi.fn(), link: vi.fn() }));
 vi.mock("@/lib/grl019/history-store", async (original) => ({
   ...await original<typeof import("@/lib/grl019/history-store")>(),
-  loadCloudData: api.load, confirmOnServer: api.confirm, reverseOnServer: api.reverse,
+  loadCloudData: api.load, confirmOnServer: api.confirm, reverseOnServer: api.reverse, linkManualOnServer: api.link,
 }));
 vi.mock("@/lib/grl019/ofx-store", async (original) => ({
   ...await original<typeof import("@/lib/grl019/ofx-store")>(),
@@ -27,7 +27,8 @@ function openModule() {
 function tab(name: string) { fireEvent.mouseDown(screen.getByRole("tab", { name }), { button: 0, ctrlKey: false }); }
 
 async function chooseTrading(name: string) {
-  fireEvent.click(screen.getByRole("button", { name: /Trading pagadora/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^Trading / }));
+  fireEvent.change(await screen.findByRole("textbox", { name: "Pesquisar trading" }), { target: { value: name } });
   fireEvent.click(await screen.findByRole("checkbox", { name }));
 }
 
@@ -69,13 +70,13 @@ it("revisa baixa manual compatível, usa parte do crédito e estorna pelo histó
   const action = await screen.findByRole("button", { name: /^Recebimento sintético de grãos/ });
   await waitFor(() => expect(action).toBeEnabled());
   fireEvent.click(action);
-  const review = await screen.findByRole("dialog", { name: "Confira a conciliação manual" });
+  expect(screen.getByRole("checkbox", { name: /Selecionar contrato 123/ })).toBeVisible();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Vincular conciliação manual existente")).not.toBeInTheDocument();
+  expect(screen.getByText(/Há uma baixa manual compatível/)).toBeVisible();
   expect(api.confirm).not.toHaveBeenCalled();
-  expect(within(review).getByLabelText("Vincular conciliação manual existente")).toHaveValue("");
-  fireEvent.click(within(review).getByRole("button", { name: "É outro recebimento" }));
   expect(screen.getByLabelText("Valor a conciliar (R$)")).toHaveValue("900,00");
   expect(screen.getAllByText("02/12/2026").some((element) => element.tagName === "TIME")).toBe(true);
-  await chooseTrading("Trading Serra Azul (fictícia)");
   expect(screen.queryByText(/Outro nome fictício/)).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Pesquisar contratos"), { target: { value: "123" } });
   fireEvent.click(screen.getByRole("checkbox", { name: /Selecionar contrato 123/ }));
@@ -83,7 +84,14 @@ it("revisa baixa manual compatível, usa parte do crédito e estorna pelo histó
   expect(screen.getByText("O valor excede o saldo do crédito bancário.")).toBeVisible();
   expect(screen.getByRole("button", { name: "Confirmar conciliação" })).toBeDisabled();
   fireEvent.change(screen.getByLabelText("Valor a conciliar (R$)"), { target: { value: "300,00" } });
-  fireEvent.click(screen.getByRole("button", { name: "Confirmar conciliação" }));
+  expect(confirmButton()).toBeDisabled();
+  expect(api.confirm).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Conferir baixa anterior" }));
+  const review = screen.getByRole("region", { name: "Conciliações manuais compatíveis" });
+  expect(within(review).getByLabelText("Vincular conciliação manual existente")).toHaveValue("");
+  fireEvent.click(within(review).getByRole("button", { name: "É outro recebimento" }));
+  expect(confirmButton()).toBeEnabled();
+  fireEvent.click(confirmButton());
   await waitFor(() => expect(api.confirm).toHaveBeenCalledWith(expect.objectContaining({
     receivedCents: 30000, allocations: [expect.objectContaining({ brlCents: 30000 })],
   }), "importacao-teste", "16", credit.postedOn, credit.id, true));
@@ -136,14 +144,22 @@ it("preserva a distribuição durante a consulta e conclui R$ 700 mil e o saldo 
     const action = await screen.findByRole("button", { name: new RegExp(`^${name}`) });
     await waitFor(() => expect(action).toBeEnabled());
     fireEvent.click(action);
-    await chooseTrading("Trading Campo Claro");
   }
   await selectCredit("Recebimento principal");
   expect(api.list).toHaveBeenCalledWith(expect.objectContaining({ situation: "candidate", nature: "credit", page: 0 }));
   expect(screen.queryByText("Débito administrativo")).not.toBeInTheDocument();
-  expect(screen.queryByText("00041004")).not.toBeInTheDocument();
+  const serra = () => within(screen.getByRole("row", { name: /00041004/ })).getByText("Trading da Serra");
+  expect(serra()).toBeVisible();
   expect(screen.queryByText("00041005")).not.toBeInTheDocument();
+  await chooseTrading("Trading da Serra");
+  expect(screen.queryByText("00041001")).not.toBeInTheDocument();
+  expect(screen.getByText("00041004")).toBeVisible();
+  await chooseTrading("Trading da Serra");
+  expect(serra()).toBeVisible();
   fireEvent.click(screen.getByRole("checkbox", { name: /Selecionar contrato 81001/ }));
+  expect(screen.queryByText("00041004")).not.toBeInTheDocument();
+  expect(screen.getByText(/Seleção restrita a/)).toHaveTextContent("Trading Campo Claro");
+  expect(screen.getByRole("button", { name: /^Trading / })).toBeDisabled();
   fireEvent.click(screen.getByRole("checkbox", { name: /Selecionar contrato 81002/ }));
   const amountB = () => screen.getByRole("textbox", { name: /Valor a conciliar do contrato 81002/ });
   expect(amountB()).toHaveValue("200.000,00");
@@ -174,12 +190,10 @@ it("preserva a distribuição durante a consulta e conclui R$ 700 mil e o saldo 
   const otherCredit = screen.getByRole("button", { name: /^Crédito complementar/ });
   await waitFor(() => expect(otherCredit).toBeEnabled());
   fireEvent.click(otherCredit);
-  const discard = await screen.findByRole("alertdialog", { name: "Descartar distribuição?" });
-  fireEvent.click(within(discard).getByRole("button", { name: "Manter rascunho" }));
-  expect(amountB()).toHaveValue("200.000,00");
-  fireEvent.click(screen.getByRole("button", { name: /Trading pagadora/ }));
-  fireEvent.click(await screen.findByRole("checkbox", { name: "Trading da Serra" }));
-  fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Manter rascunho" }));
+  expect(screen.getByLabelText("Valor a conciliar (R$)")).toHaveValue("26.000,00");
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  expect(screen.queryByRole("textbox", { name: /Valor a conciliar do contrato 81002/ })).not.toBeInTheDocument();
+  await selectCredit("Recebimento principal");
   expect(amountB()).toHaveValue("200.000,00");
   fireEvent.click(screen.getByRole("button", { name: "Confirmar conciliação" }));
   await waitFor(() => expect(payments).toHaveLength(1));
@@ -352,8 +366,9 @@ it("preserva o rascunho OFX após baixa manual e exige as conferências de receb
   expect(screen.getByRole("button", { name: "Conferir valores e saldos" })).toBeDisabled();
 
   await chooseDraftCredit();
-  const bankCheck = await screen.findByRole("dialog", { name: "Confira a conciliação manual" });
-  fireEvent.click(within(bankCheck).getByRole("button", { name: "É outro recebimento" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Conferir baixa anterior" }));
+  fireEvent.click(screen.getByRole("button", { name: "É outro recebimento" }));
   expect(contractAmount()).toHaveValue("300,00");
   expect(confirmButton()).toBeDisabled();
   const review = await reviewDraft();
@@ -424,4 +439,54 @@ it("ao recarregar o cadastro, conserva parcelas pela chave aprovada e mostra val
   expect(await screen.findByText(/MX 81001.*Valor informado 300,00/)).toBeVisible();
   expect(screen.getByRole("button", { name: "Conferir valores e saldos" })).toBeDisabled();
   expect(api.confirm).not.toHaveBeenCalled();
+}, 10_000);
+
+it("vincula uma baixa anterior de contrato quitado sem repetir a baixa nem bloquear a consulta aos candidatos", async () => {
+  const credit = workspaceCredit("vinculo", "TED com baixa anterior", 70_000_000);
+  const contract = workspaceReport.report.contratos[0];
+  const payment: Reconciliation = {
+    id: "baixa-integral-manual", receivedCents: 50_000_000, confirmedAt: "2026-12-05T15:00:00Z",
+    allocations: [{
+      contract: { key: workspaceReport.keys[0], contract: contract.contrato, company: credit.company,
+        companyCode: "71", clientContract: contract.contratoCliente, identity: '["0007","",""]',
+        currency: "BRL", negotiatedCents: 50_000_000, linkedContract: "000981", trading: "Trading Campo Claro" },
+      brlCents: 50_000_000, units: 50_000_000, ptaxMicros: null, receivedOn: credit.postedOn,
+    }],
+  };
+  let saved = payment;
+  let revision = "40";
+  const latest = { ...workspaceReport, id: "piloto", importedAt: "2026-12-05T12:00:00Z" };
+  api.load.mockImplementation(async () => ({ rows: [saved], latest, revision, shared: [] }));
+  api.list.mockImplementation(async () => ({ rows: [saved.bankLink ? {
+    ...credit, usedCents: 50_000_000, availableCents: 20_000_000, status: "partial",
+  } : credit], total: 1 }));
+  api.link.mockImplementation(async () => {
+    saved = { ...payment, bankLink: { entryId: credit.id, bank: credit, origin: "manual", linkedAt: payment.confirmedAt } };
+    revision = "41";
+    return { revision };
+  });
+
+  openModule();
+  const ted = await screen.findByRole("button", { name: /^TED com baixa anterior/ });
+  await waitFor(() => expect(ted).toBeEnabled());
+  fireEvent.click(ted);
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.getByText("00041002")).toBeVisible();
+  expect(screen.queryByText("00041001")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Conferir baixa anterior" }));
+  const region = screen.getByRole("region", { name: "Conciliações manuais compatíveis" });
+  fireEvent.change(within(region).getByLabelText("Vincular conciliação manual existente"), { target: { value: payment.id } });
+  expect(within(region).getByText(/MX 81001 · Cliente 00041001/)).toBeVisible();
+  fireEvent.click(within(region).getByRole("button", { name: "Vincular ao crédito" }));
+
+  await screen.findByText("Parcialmente conciliado");
+  await waitFor(() => expect(ted).toBeEnabled());
+  expect(api.link).toHaveBeenCalledExactlyOnceWith(credit.id, payment.id, "40");
+  expect(api.confirm).not.toHaveBeenCalled();
+  expect(saved.allocations).toEqual(payment.allocations);
+  fireEvent.click(ted);
+  expect(screen.getByLabelText("Valor a conciliar (R$)")).toHaveValue("200.000,00");
+  expect(screen.getByText("00041002")).toBeVisible();
+  expect(screen.queryByText("00041001")).not.toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Conciliações manuais compatíveis" })).not.toBeInTheDocument();
 }, 10_000);
