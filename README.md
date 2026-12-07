@@ -4,7 +4,7 @@
 
 Contract Matcher é uma ferramenta interna para conferência operacional de contratos entre a cooperativa e seus clientes.
 
-O objetivo é validar se aquilo que a cooperativa faturou no relatório base **GRL053** está refletido corretamente no relatório complementar do cliente, começando pela Inpasa na V1 e incluindo o layout complementar FS.
+No GRL053, o objetivo é validar se aquilo que a cooperativa faturou no relatório base **GRL053** está refletido corretamente no relatório complementar do cliente, começando pela Inpasa na V1 e incluindo o layout complementar FS.
 
 A pergunta que o sistema responde é:
 
@@ -22,13 +22,13 @@ A aplicação funciona como uma “planilha avançada”: simples, local, determ
 | --- | --- | --- |
 | `/` | JM — Central de Conferência | Acesso aos dois módulos |
 | `/grl053` | Conferência de Contratos | Importação, cruzamento, conferência e exportação |
-| `/grl019` | Conciliação Bancária | Importação, pesquisa por saldo, conciliação parcial/integral, histórico com estornos e exportação Excel |
+| `/grl019` | Conciliação Bancária | Cadastro acumulado de contratos, extratos OFX Sicredi, conciliação humana financeira e volumétrica (manual ou OFX), datas, estornos e Excel |
 
 As três rotas têm acesso direto. Em produção, configure o servidor para entregar `index.html` nas rotas da aplicação.
 
-Ambos os módulos processam arquivos em memória no navegador. Ao sair com uma análise em andamento, a interface pede confirmação. Cancelar mantém a análise. Confirmar descarta os dados do módulo. A recarga ou o fechamento da aba usa a confirmação nativa do navegador.
+Ambos os módulos processam arquivos no navegador. Ao sair com uma análise em andamento, a interface pede confirmação. Cancelar mantém a análise; confirmar descarta o estado de trabalho não salvo. A recarga ou o fechamento da aba usa a confirmação nativa quando há análise em andamento. O GRL053 não tem persistência; no GRL019, o cadastro, os extratos e o histórico confirmados são recuperados do Lovable Cloud.
 
-O GRL019 guarda no Lovable Cloud o cadastro consolidado de contratos por cooperativa, as conciliações, os estornos e as preferências de colunas. A exportação Excel da Fase 4 usa o histórico confirmado e gera o arquivo no navegador. Use **Exportar Excel** após confirmar ou selecione as conciliações desejadas no **Histórico** para consolidá-las. O layout contém resumo por agricultor e detalhamento de contratos, com valores brutos conciliados e PTAX histórica. A proposta aguarda homologação do financeiro. [Excel demonstrativo com dados fictícios](docs/exemplos/GRL019-demonstrativo.xlsx) · [PRD-06](docs/PRD/PRD-06%20%E2%80%94%20Concilia%C3%A7%C3%A3o%20Banc%C3%A1ria%20GRL019%20%28V1%29.md)
+O GRL019 guarda no Lovable Cloud o cadastro consolidado de contratos por cooperativa, contas e lançamentos OFX normalizados, vínculos bancários, conciliações, estornos e preferências compartilhadas de colunas dos contratos (a visibilidade das colunas do extrato é local). A exportação Excel usa o histórico ativo confirmado e gera o arquivo no navegador, após validação de sessão e revisão. Use **Exportar Excel** após confirmar ou selecione as conciliações desejadas no **Histórico**. O arquivo contém resumo por agricultor, detalhamento por parcela com valores e volumes históricos e, quando a seleção inclui vínculos bancários, extrato conciliado. A conferência final do Excel pelo financeiro permanece pendente. [Excel demonstrativo com dados fictícios](docs/exemplos/GRL019-demonstrativo.xlsx) · [PRD-06](docs/PRD/PRD-06%20%E2%80%94%20Concilia%C3%A7%C3%A3o%20Banc%C3%A1ria%20GRL019%20%28V1%29.md)
 
 No GRL019, **Histórico** e **Importar GRL019** ficam no cabeçalho. Combine **Trading / Armazém vinculado**, **Agricultor / Razão social** e pesquisa global com as abas **Contratos**, **Período** e **Financeiro** em **Mais filtros**. A ação **Limpar filtros** mantém a seleção de contratos, a distribuição, o valor recebido e a PTAX.
 
@@ -43,7 +43,7 @@ O [PRD-06, seção 13](docs/PRD/PRD-06%20%E2%80%94%20Concilia%C3%A7%C3%A3o%20Ban
 | 06 | Homologação no Lovable reportada pelo usuário. Importação de 58 ou 59 colunas, contrato cliente textual, filtro por cooperativa e cadastro acumulado |
 | 07 | Homologada funcionalmente no Lovable Preview, conforme confirmação do responsável pelo projeto. Migrations 0005 e 0006 aplicadas segundo o responsável. Conciliação financeira/volumétrica (sacas de 60 kg, preço unitário na moeda do contrato), datas de recebimento e confirmação, histórico e Excel |
 | 08 | Integrada pela PR #39 (commit `82d7a12`). O responsável confirmou as migrations 0007 e 0008 e a importação real de 12 lançamentos Sicredi sem conflitos. A estabilidade do FITID em extrações reais sobrepostas segue pendente |
-| 09 | Implementada para revisão. Conciliação humana a partir de crédito OFX, uso parcial ou integral, vínculo a pagamentos manuais, estorno e Excel integrado. Requer as migrations 0009 e 0010 e homologação no Lovable Preview |
+| 09 | Integrada pela PR #40 (commit `512f562`). Conciliação humana a partir de crédito OFX, uso parcial ou integral, vínculo a pagamentos manuais, estorno, prevenção de dupla baixa e Excel integrado. O responsável informou diagnóstico positivo das estruturas de 0009 e 0010. Homologação funcional final no Preview ainda pendente |
 
 No GRL019, a coluna **Cooperativa** vem de EMPRESA. O filtro pesquisável fica em **Mais filtros → Contratos** e aceita nome ou código. **Contrato cliente** aparece por padrão, pode ficar vazio e preserva zeros à esquerda. Clique no número do contrato MX para consultar o contrato cliente e a origem. Uma extração de 58 colunas mantém o último contrato cliente conhecido e o detalhe indica que a extração veio sem essa coluna. Se o cabeçalho existir, uma célula vazia limpa o campo do cadastro. O histórico e o Excel usam o identificador registrado em cada confirmação.
 
@@ -62,6 +62,12 @@ A importação preserva lançamentos anteriores, registra conflitos para revisã
 Na Fase 09, use **Conciliar** em um crédito pendente ou parcial para abrir Contratos com a cooperativa, a data e o saldo bancário preenchidos. Confira a descrição e o FITID, localize os contratos e distribua todo o valor escolhido, até o limite do crédito. Se houver baixas manuais compatíveis, o diálogo do lançamento pede para vincular uma baixa existente após conferir o comprovante ou confirmar que se trata de outro recebimento. O vínculo manual movimenta apenas o saldo bancário. Um estorno preserva o histórico e devolve os saldos contratuais e bancário. Créditos em revisão conservam vínculos anteriores e ficam bloqueados para novos usos.
 
 O Excel mantém resumo por agricultor e parcelas por contrato. Quando a seleção inclui pagamentos vinculados, o arquivo também inclui a aba **Extrato bancário conciliado**, com uma linha por pagamento e o mesmo identificador usado no detalhamento. A conta é exibida mascarada. O Excel consulta a situação bancária vigente e mostra separadamente saldos disponíveis e bloqueados. Quando a situação bancária estiver indisponível, o arquivo mantém os valores confirmados e sinaliza a pendência. O [roteiro de homologação da Fase 09 no PRD-06](docs/PRD/PRD-06%20%E2%80%94%20Concilia%C3%A7%C3%A3o%20Banc%C3%A1ria%20GRL019%20%28V1%29.md#135-fase-09--conciliação-bancária-integrada-e-exportação) cobre o uso com dados sintéticos.
+
+### Retomada do projeto — estado em 07/12/2026
+
+As fases 06–09 previstas estão implementadas e integradas à `main`. Para uma nova sessão de trabalho, consultar a versão vigente deste README, [AGENTS.md](AGENTS.md) e PRD-06, seção 13 (regras atuais do GRL019); as seções anteriores do PRD registram a evolução histórica. O código e as migrations versionadas complementam a documentação. Para GRL053, consultar seus PRDs e layouts próprios, sem aplicar as regras financeiras do GRL019.
+
+O responsável confirmou as estruturas do banco até 0010 por diagnósticos de leitura e relatou homologação das fases 06 e 07 e importação real na fase 08. Esses registros não constituem auditoria independente do histórico de migrations, nem homologação integral da fase 09. Não reaplicar migrations confirmadas sem verificar o estado efetivamente aplicado. Ainda faltam a homologação operacional da conciliação integrada no Preview, a conferência do Excel pelo financeiro e a estabilidade do FITID em extratos reais sobrepostos da mesma conta. Não iniciar novas funcionalidades por padrão: concluir a homologação e tratar apenas impedimentos comprovados.
 
 ## 2. Fluxo da Aplicação — GRL053
 
@@ -132,7 +138,7 @@ Status esperados na conferência:
 
 ## 5. Arquitetura da V1
 
-A V1 prioriza simplicidade operacional. Até a Fase 2, ambos os módulos processam os dados em memória no frontend, sem backend ou banco de dados de aplicação. O GRL053 permanece local e sem persistência; no GRL019, a Fase 3 persiste no Lovable Cloud o último relatório, os contratos, as conciliações (com validação, idempotência e estorno no servidor) e as preferências de colunas da equipe, protegidos pela senha única da equipe.
+A V1 prioriza simplicidade operacional. O GRL053 permanece local e sem persistência. O GRL019 usa React no navegador e Lovable Cloud (PostgreSQL, RPCs e Edge Function `team-login`) para persistência e autorização. A Fase 3 introduziu a persistência; as fases 06–09 evoluíram o cadastro de contratos, o controle de volume e datas e a integração bancária. O relatório completo fica somente na importação vigente; linhas e metadados necessários ao cadastro acumulado e pendências são retidos. Extratos OFX são normalizados antes de gravar; não guardar arquivo bruto. A confirmação e o estorno são transacionais, com validação de revisão, saldo e idempotência. A senha única e a sessão atestada protegem o módulo; a segregação por cooperativa é operacional, não autorização individual.
 
 A implementação atual usa React + Vite + TypeScript, com componentes de UI no padrão shadcn/Radix e Tailwind CSS.
 
@@ -195,7 +201,7 @@ Essa divisão é uma referência de responsabilidade, não uma autorização par
 
 ## 8. Decisões Consolidadas da V1
 
-Estas decisões do GRL053 devem ser preservadas para evitar regressões futuras. As regras específicas do GRL019, inclusive a persistência planejada, estão no PRD-06:
+Estas decisões do GRL053 devem ser preservadas para evitar regressões futuras. As regras específicas do GRL019, inclusive a persistência implementada, estão no PRD-06:
 
 - Matching usa **somente** contrato cliente + nota fiscal.
 - Placa nunca altera o status principal.
@@ -273,4 +279,4 @@ npm run test
 
 ### Validação local da persistência GRL019
 
-Execute `node scripts/test-grl019-db.mjs` com Docker disponível. O script cria um PostgreSQL 17 descartável, sem rede, aplica as migrations e valida regras financeiras e permissões com dados sintéticos. O Drizzle mantém a declaração de tabelas em `drizzle/schema.ts`. Funções, privilégios e transições de dados ficam no SQL incremental. Os snapshots vazios de 0000 e 0001 são preservados como histórico. O snapshot 0008 mantém o schema da 0007, que inclui contas, importações e lançamentos OFX. A migration 0009 depende da cadeia até 0008 e da função `team-login` já compatível com sessões atestadas. Acrescenta os vínculos bancários, estende a RPC de confirmação e preserva as conciliações anteriores. A migration 0010 exige revisão explícita para novos recebimentos com baixas manuais compatíveis e fornece a leitura bancária da exportação. Aplique a cadeia até 0010 no backend isolado antes de testar o frontend da Fase 09. A 0005 amplia a RPC de confirmação e persiste datas e frações volumétricas nas alocações JSON existentes. A migration 0003 promove apenas contratos aprovados do relatório vigente na 0002. Registros legados sem chaves aprovadas exigem reimportação para entrar no cadastro operacional.
+Execute `node scripts/test-grl019-db.mjs` com Docker disponível. O script cria um PostgreSQL 17 descartável, sem rede, aplica as migrations e valida regras financeiras e permissões com dados sintéticos. O Drizzle mantém a declaração de tabelas em `drizzle/schema.ts`. Funções, privilégios e transições de dados ficam no SQL incremental. Os snapshots vazios de 0000 e 0001 são preservados como histórico. A cadeia versionada atual termina em 0010; conferir o journal e o estado aplicado antes de qualquer migration nova. O snapshot 0008 mantém o schema da 0007, que inclui contas, importações e lançamentos OFX. A migration 0009 depende da cadeia até 0008 e da função `team-login` já compatível com sessões atestadas. Acrescenta os vínculos bancários, estende a RPC de confirmação e preserva as conciliações anteriores. A migration 0010 exige revisão explícita para novos recebimentos com baixas manuais compatíveis e fornece a leitura bancária da exportação. Aplique a cadeia até 0010 no backend isolado antes de testar o frontend da Fase 09. A 0005 amplia a RPC de confirmação e persiste datas e frações volumétricas nas alocações JSON existentes. A migration 0003 promove apenas contratos aprovados do relatório vigente na 0002. Registros legados sem chaves aprovadas exigem reimportação para entrar no cadastro operacional.
