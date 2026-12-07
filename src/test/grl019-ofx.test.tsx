@@ -168,7 +168,7 @@ it("associa várias contas no primeiro lote, reconhece o vínculo após recarreg
   expect(within(blocked).queryByRole("button", { name: /Cooperativa para a conta/ })).not.toBeInTheDocument();
 });
 
-it("abre a conciliação com o saldo parcial e exige escolha explícita para vincular uma baixa manual", async () => {
+it("abre a conciliação diretamente e oferece o vínculo ao consultar os detalhes", async () => {
   const onStart = vi.fn();
   const onAssociate = vi.fn().mockResolvedValue(undefined);
   const manual = { ...demoHistory[0], allocations: demoHistory[0].allocations.map((item) => ({
@@ -190,10 +190,10 @@ it("abre a conciliação com o saldo parcial e exige escolha explícita para vin
   const statement = render(<BankStatement {...statementProps} history={[manual, linked, other]} onStart={onStart} onAssociate={onAssociate} />);
   const action = await screen.findByRole("button", { name: "Conciliar" });
   fireEvent.click(action);
-  expect(onStart).not.toHaveBeenCalled();
-  const dialog = await screen.findByRole("dialog", { name: "Confira a conciliação manual" });
-  expect(within(dialog).getByRole("alert")).toHaveTextContent("Há conciliações manuais compatíveis");
-  expect(within(dialog).getByRole("button", { name: "É outro recebimento" })).toBeEnabled();
+  expect(onStart).toHaveBeenCalledExactlyOnceWith(credit);
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  fireEvent.click(screen.getAllByRole("button", { name: "Detalhes do lançamento" })[0]);
+  const dialog = await screen.findByRole("dialog", { name: "Detalhes do lançamento" });
   expect(within(dialog).getByRole("list", { name: "Conciliações vinculadas" })).toHaveTextContent("Extrato OFX");
   const chooser = within(dialog).getByLabelText("Vincular conciliação manual existente");
   expect(within(chooser).getAllByRole("option")).toHaveLength(2);
@@ -203,11 +203,11 @@ it("abre a conciliação com o saldo parcial e exige escolha explícita para vin
   expect(within(dialog).getByText(/parcelas sem data/)).toBeVisible();
   fireEvent.click(submit);
   await waitFor(() => expect(onAssociate).toHaveBeenCalledWith(credit, manual));
-  expect(onStart).not.toHaveBeenCalled();
+  expect(onStart).toHaveBeenCalledExactlyOnceWith(credit);
 
   statement.rerender(<BankStatement {...statementProps} history={[linked, other]} onStart={onStart} onAssociate={onAssociate} />);
   await waitFor(() => expect(action).toBeEnabled());
   fireEvent.click(action);
-  expect(onStart).toHaveBeenCalledExactlyOnceWith(credit);
+  expect(onStart).toHaveBeenNthCalledWith(2, credit);
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
