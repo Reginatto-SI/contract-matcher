@@ -133,6 +133,7 @@ it("consulta referências herdadas e pendências do cadastro recarregado", async
   fireEvent.click(within(table).getByRole("button", { name: /^Detalhes do contrato 102/ }));
   const pending = await screen.findByRole("dialog", { name: "Contrato MX 102" });
   expect(within(pending).getByText(/Trading vinculada ausente/)).toBeVisible();
+  fireEvent.click(within(pending).getByText("Identificação fiscal e origem"));
   expect(within(pending).getByText("cooperativa-A.xlsx")).toBeVisible();
   fireEvent.click(within(pending).getByRole("button", { name: "Close" }));
 

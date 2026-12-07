@@ -893,6 +893,7 @@ try {
   };
   const mainDocument = cnpj("000004560001");
   const branchDocument = cnpj("000004560002");
+  const unrelatedBranchDocument = cnpj("000004560003");
   const outsideDocument = cnpj("000004570001");
   const invalidDocument = mainDocument.slice(0, -1) + (Number(mainDocument.at(-1)) + 1) % 10;
   const formatted = mainDocument.replace(/^(..)(...)(...)(....)(..)$/, "$1.$2.$3/$4-$5");
@@ -914,6 +915,8 @@ try {
       rowOfx("fiscal-ted-hifen-invalido", 212, { memo: exactTedMemo("-", invalidDocument) }),
       rowOfx("fiscal-ted-hifen-ambiguo", 213, { memo: exactTedMemo("-", `${mainDocument} Trading ${branchDocument}`) }),
       rowOfx("fiscal-ted-hifen-so-referencia", 214, { memo: `TED-${mainDocument} Nome no Extrato`, reference: mainDocument }),
+      rowOfx("fiscal-ted-mesma-raiz", 215, { memo: exactTedMemo("-", unrelatedBranchDocument) }),
+      rowOfx("fiscal-pix-mesma-raiz", 216, { memo: `RECEBIMENTO PIX-PIX_CRED ${unrelatedBranchDocument} Trading Sintética` }),
     ]),
     bankFile(accountsOfx[8], [
       rowOfx("fiscal-outer-mismatch", 208, { memo: tedMemo(mainDocument) }),
@@ -979,6 +982,13 @@ try {
     contractKeys: [keyOf("71", "FISCAL-C")] });
   assert.deepEqual(await payer((await bankRow("fiscal-outer")).id), { status: "identified", clifor: "035", name,
     contractKeys: [keyOf("72", "FISCAL-A")] });
+  // A mesma raiz e razão social não provam o vínculo quando a filial do MEMO está fora da extração.
+  for (const fitid of ["fiscal-ted-mesma-raiz", "fiscal-pix-mesma-raiz"]) {
+    const entry = await bankRow(fitid);
+    assert.deepEqual(JSON.parse(await sql(`SELECT grl019_private.sicredi_payer(${literal(entry.memo)});`)),
+      { status: "cnpj", cnpj: unrelatedBranchDocument });
+    assert.deepEqual(await payer(entry.id), { status: "unidentified" });
+  }
   for (const fitid of ["fiscal-outer-mismatch", "fiscal-invalid", "fiscal-reference", "fiscal-cpf", "fiscal-generic",
     "fiscal-ted-hifen-invalido", "fiscal-ted-hifen-so-referencia"]) {
     assert.deepEqual(await payer((await bankRow(fitid)).id), { status: "unidentified" });

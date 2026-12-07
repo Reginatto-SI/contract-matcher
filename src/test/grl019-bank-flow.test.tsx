@@ -4,7 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import Grl019 from "@/pages/Grl019";
 import type { BankEntry } from "@/lib/grl019/ofx-store";
 import { makeContractTerms, volumeSummary } from "@/lib/grl019/volume";
-import type { Reconciliation } from "@/lib/grl019/session";
+import { makeAccounts, type Reconciliation } from "@/lib/grl019/session";
 import { workspaceCredit, workspaceReport } from "./fixtures/grl019-workspace";
 import { demoCurrentImport, demoHistory } from "./fixtures/grl019-export";
 
@@ -18,7 +18,7 @@ vi.mock("@/lib/grl019/ofx-store", async (original) => ({
   bankContext: async () => ({ accounts: [] }), listBankEntries: api.list, identifyFiscalPayer: api.payer,
 }));
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => { vi.clearAllMocks(); localStorage.clear(); });
 
 function openModule() {
   return render(<RouterProvider router={createMemoryRouter([{ path: "/", element: <Grl019 /> }])} />);
@@ -173,7 +173,12 @@ it("preserva a distribuição durante a consulta e conclui R$ 700 mil e o saldo 
   const detail = screen.getByRole("button", { name: /Detalhes do contrato 81002.*00041002/ });
   fireEvent.click(detail);
   const drawer = await screen.findByRole("dialog", { name: "Contrato cliente 00041002" });
+  expect(within(drawer).getByRole("region", { name: "Resumo comercial" })).toBeVisible();
+  const position = within(drawer).getByRole("region", { name: "Posição financeira e volumétrica" });
+  expect(within(position).getByText("67.800 kg")).toBeVisible();
+  expect(within(position).getAllByText("2.260,000 sc · 135,600 t")).toHaveLength(2);
   expect(within(drawer).getByText("Parcelas e estornos")).toBeVisible();
+  expect(within(drawer).getByText("Parcelas e estornos").closest("details")).not.toHaveAttribute("open");
   expect(within(drawer).getByText("Dados do GRL019")).toBeVisible();
   fireEvent.click(within(drawer).getByRole("button", { name: "Close" }));
   fireEvent.change(screen.getByLabelText("Pesquisar contratos"), { target: { value: "00041001" } });
@@ -563,3 +568,142 @@ it("preserva o rascunho após reimportação e exige resolver a divergência fis
   expect(screen.queryByText(/O rascunho contém contratos fora do vínculo fiscal/)).not.toBeInTheDocument();
   expect(screen.getByRole("checkbox", { name: /Selecionar contrato 81004/ })).toBeEnabled();
 });
+
+it("ordena datas no conjunto completo e incorpora as novas colunas às preferências salvas", async () => {
+  const credit = workspaceCredit("datas", "Recebimento com datas", 90_000);
+  const latest = { ...structuredClone(workspaceReport), id: "datas", importedAt: "2026-12-05T12:00:00Z" };
+  const { report, keys } = latest;
+  const base = report.contratos[0];
+  for (let index = 0; index < 27; index++) {
+    const contrato = String(90001 + index);
+    const contratoCliente = `00${contrato}`;
+    const issuedOn = index === 26 ? "24/10/2026" : index === 25 ? "29/11/2026" : "15/11/2026";
+    report.contratos.push({ ...base, contrato, contratoCliente,
+      original: { ...base.original, CONTRATO: contrato, "CONTRATO CLIENTE": contratoCliente, "DATA EMISSÃO": issuedOn } });
+    keys.push(JSON.stringify(["code", "71", contrato]));
+  }
+  const snapshot = makeAccounts(report.contratos, [], report.columns, keys).get(base)!.snapshot!;
+  const payment: Reconciliation = {
+    ...demoHistory[0], receivedCents: 100, allocations: [{ contract: snapshot, brlCents: 100, units: 100,
+      ptaxMicros: null, receivedOn: "2026-11-22" }],
+  };
+  const reversed: Reconciliation = { ...payment, id: "estorno-data", reversedAt: "2026-12-05T17:00:00Z",
+    allocations: payment.allocations.map((item) => ({ ...item, receivedOn: "2026-11-29" })) };
+  api.load.mockResolvedValue({ rows: [payment, reversed], latest, revision: "40", shared: [] });
+  api.list.mockResolvedValue({ rows: [credit], total: 1 });
+  const preferenceKey = "grl019.workspace-columns.v1";
+  localStorage.setItem(preferenceKey, JSON.stringify([
+    { id: "workspace:identity", visible: true, pinned: true },
+    { id: "workspace:volume", visible: false, pinned: false },
+    { id: "system:allocation", visible: true, pinned: false },
+  ]));
+
+  const view = openModule();
+  const select = async () => {
+    const creditRow = await screen.findByRole("button", { name: /^Recebimento com datas/ });
+    await waitFor(() => expect(creditRow).toBeEnabled());
+    fireEvent.click(creditRow);
+  };
+  const table = () => within(screen.getByRole("table"));
+  await select();
+  const headers = table().getAllByRole("columnheader");
+  expect(headers[1]).toHaveTextContent("Contrato cliente / MX");
+  expect(headers[2]).toHaveTextContent("Data do contrato");
+  expect(table().queryByRole("button", { name: "Volumes / Saldo" })).not.toBeInTheDocument();
+  expect(table().queryByRole("button", { name: "Último recebimento conciliado" })).not.toBeInTheDocument();
+  expect(table().queryByText("0090027")).not.toBeInTheDocument();
+  const issue = table().getByRole("button", { name: "Data do contrato" });
+  fireEvent.click(issue);
+  expect(table().getAllByRole("row")[1]).toHaveTextContent("0090027");
+  expect(issue.closest("th")).toHaveAttribute("aria-sort", "ascending");
+  fireEvent.click(issue);
+  expect(table().getAllByRole("row")[1]).toHaveTextContent("0090026");
+  expect(issue.closest("th")).toHaveAttribute("aria-sort", "descending");
+
+  fireEvent.click(screen.getByRole("button", { name: "Colunas" }));
+  const manager = within(await screen.findByRole("dialog", { name: "Colunas da tabela" }));
+  fireEvent.click(manager.getByRole("checkbox", { name: "Data do contrato" }));
+  for (const label of ["Vencimento", "Data de pagamento no ERP", "Último recebimento conciliado"]) {
+    const checkbox = manager.getByRole("checkbox", { name: label });
+    expect(checkbox).not.toBeChecked();
+    fireEvent.click(checkbox);
+  }
+  fireEvent.click(manager.getByRole("button", { name: "Salvar preferências" }));
+  view.unmount();
+  openModule();
+  await select();
+  expect(table().queryByRole("button", { name: "Data do contrato" })).not.toBeInTheDocument();
+  for (const label of ["Vencimento", "Data de pagamento no ERP", "Último recebimento conciliado"]) {
+    expect(table().getByRole("button", { name: label })).toBeVisible();
+  }
+  const firstContract = table().getByRole("checkbox", { name: /Selecionar contrato 81001/ }).closest("tr");
+  expect(firstContract).toHaveTextContent("30/12/2026");
+  expect(firstContract).toHaveTextContent("18/12/2026");
+  expect(firstContract).toHaveTextContent("22/11/2026");
+  expect(firstContract).not.toHaveTextContent("29/11/2026");
+}, 10_000);
+
+it("mantém as exceções de data visíveis e exige conferência explícita antes de confirmar", async () => {
+  const credit = workspaceCredit("cronologia", "Recebimento para conferir datas", 90_000);
+  const latest = { ...structuredClone(workspaceReport), id: "cronologia", importedAt: "2026-12-05T12:00:00Z" };
+  const issueDays = ["03/12/2026", "01/12/2026", "02/12/2026", "31/02/2026"];
+  issueDays.forEach((day, index) => { latest.report.contratos[index].original["DATA EMISSÃO"] = day; });
+  api.load.mockResolvedValue({ rows: [], latest, revision: "40", shared: [] });
+  api.list.mockResolvedValue({ rows: [credit], total: 1 });
+  api.confirm.mockImplementation(async (payment: Reconciliation) => ({ ...payment,
+    confirmedAt: "2026-12-05T15:00:00Z", revision: "41", reversedAt: null,
+  }));
+  openModule();
+  const bankRow = await screen.findByRole("button", { name: /^Recebimento para conferir datas/ });
+  await waitFor(() => expect(bankRow).toBeEnabled());
+  fireEvent.click(bankRow);
+  const contractCheckbox = (mx: number) => screen.getByRole("checkbox", { name: new RegExp(`Selecionar contrato ${mx}`) });
+  const contract = (mx: number) => within(contractCheckbox(mx).closest("tr")!);
+  expect(contract(81001).getByText("Emissão após o recebimento")).toBeVisible();
+  expect(contract(81002).queryByText(/Emissão (após|sem data)/)).not.toBeInTheDocument();
+  expect(contract(81003).queryByText(/Emissão (após|sem data)/)).not.toBeInTheDocument();
+  expect(contract(81004).getByText("Emissão sem data válida")).toBeVisible();
+  expect(contractCheckbox(81004)).toBeEnabled();
+
+  fireEvent.click(contractCheckbox(81001));
+  expect(confirmButton()).toBeDisabled();
+  const acknowledgement = () => screen.getByRole("checkbox", { name: "Conferi as datas e quero prosseguir." });
+  expect(acknowledgement()).not.toBeChecked();
+  fireEvent.click(acknowledgement());
+  expect(confirmButton()).toBeEnabled();
+
+  const trigger = contract(81001).getByRole("button", { name: /Detalhes do contrato/ });
+  fireEvent.click(trigger);
+  const drawer = await screen.findByRole("dialog", { name: "Contrato cliente 00041001" });
+  const summary = within(drawer).getByRole("region", { name: "Resumo comercial" });
+  expect(within(summary).getByText("03/12/2026")).toBeVisible();
+  fireEvent.click(within(drawer).getByRole("button", { name: "Close" }));
+  expect(contractAmount()).toHaveValue("900,00");
+  expect(acknowledgement()).toBeChecked();
+  expect(confirmButton()).toBeEnabled();
+  await waitFor(() => expect(trigger).toHaveFocus());
+
+  fireEvent.click(contractCheckbox(81001));
+  fireEvent.click(contractCheckbox(81001));
+  expect(acknowledgement()).not.toBeChecked();
+  expect(confirmButton()).toBeDisabled();
+  expect(api.confirm).not.toHaveBeenCalled();
+  fireEvent.click(acknowledgement());
+  fireEvent.click(confirmButton());
+  await waitFor(() => expect(api.confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ receivedCents: 90_000 }),
+    "cronologia", "40", credit.postedOn, credit.id, false));
+
+  tab("Contratos");
+  fireEvent.change(screen.getByLabelText("Recebimento bancário"), { target: { value: "2026-12-02" } });
+  fireEvent.change(screen.getByLabelText("Valor recebido (R$)"), { target: { value: "300,00" } });
+  fireEvent.click(contractCheckbox(81001));
+  expect(confirmButton()).toBeDisabled();
+  fireEvent.click(acknowledgement());
+  expect(confirmButton()).toBeEnabled();
+  fireEvent.change(screen.getByLabelText("Recebimento bancário"), { target: { value: "2026-12-01" } });
+  expect(confirmButton()).toBeDisabled();
+  expect(acknowledgement()).not.toBeChecked();
+  fireEvent.change(screen.getByLabelText("Recebimento bancário"), { target: { value: "2026-12-03" } });
+  expect(screen.queryByRole("checkbox", { name: "Conferi as datas e quero prosseguir." })).not.toBeInTheDocument();
+  expect(confirmButton()).toBeEnabled();
+}, 10_000);

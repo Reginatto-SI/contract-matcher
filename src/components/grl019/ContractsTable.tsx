@@ -3,15 +3,16 @@ import { ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, FileSearch 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { Input } from "@/components/ui/input";
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { displayCivil, displayVolume, projectedVolume, volumeMessages } from "@/lib/grl019/volume";
+import { displayVolume, projectedVolume, volumeMessages } from "@/lib/grl019/volume";
 import { cn } from "@/lib/utils";
 import { grl019ColumnTitle } from "@/lib/grl019/filters";
 import { exactUsd, formatBalance, formatCents, formatPtax, normalizeAmountText, normalizePtaxText } from "@/lib/grl019/money";
 import type { Grl019Contrato } from "@/lib/grl019/parse";
-import { cellText, isMonetary, isOriginal, originalText, type ColumnSort, type SessionCandidate, type ViewColumn } from "@/lib/grl019/table-view";
+import { cellText, isMonetary, isOriginal, type ColumnSort, type SessionCandidate, type ViewColumn } from "@/lib/grl019/table-view";
+import { ContractDetail } from "./ContractDetail";
 
 import type { ReportColumn } from "@/lib/grl019/report";
 import type { Reconciliation } from "@/lib/grl019/session";
@@ -48,13 +49,6 @@ export function ContractsTable({
   const [detail, setDetail] = useState<Grl019Contrato | null>(null);
   const detailTrigger = useRef<HTMLButtonElement>(null);
   const detailRow = detail && rows.find(({ contrato }) => contrato === detail);
-  const provenance = detailRow?.contrato.origem;
-  const detailKey = detailRow?.account.snapshot?.key;
-  const detailParcels = detailKey ? history?.flatMap((payment) => payment.allocations
-    .filter(({ contract }) => contract.key === detailKey).map((item) => ({ payment, item }))).reverse() : [];
-  const formattedDate = (date: string) => new Date(date).toLocaleString("pt-BR", {
-    timeZone: "America/Cuiaba", dateStyle: "short", timeStyle: "short",
-  });
 
   useEffect(() => {
     const element = viewport.current;
@@ -155,6 +149,8 @@ export function ContractsTable({
               const block = row.account.issue ?? row.selectionIssue?.message;
               const description = `${row.contrato.contrato} · ${row.contrato.empresa}`;
               const highlight = selected ? "bg-primary-soft" : row.exato ? "bg-success-soft" : "";
+              const dateWarning = row.chronology === "later" ? <span className="block text-xs font-medium text-amber-800 dark:text-amber-300">Emissão após o recebimento</span>
+                : compact && row.chronology === "unknown" ? <span className="block text-xs text-muted-foreground">Emissão sem data válida</span> : null;
               const detailButton = (label: string) => (
                 <button type="button" className="block w-full truncate text-left font-medium text-primary underline-offset-2 hover:underline"
                   aria-label={`Detalhes do contrato ${description}${compact && row.contrato.contratoCliente ? ` · Cliente ${row.contrato.contratoCliente}` : ""}`}
@@ -209,7 +205,11 @@ export function ContractsTable({
                         {compact ? (
                           <div className="space-y-0.5">
                             {column.id === "workspace:identity" && <>{detailButton(row.contrato.contratoCliente || "Sem contrato cliente")}
-                              <span className="block truncate text-xs text-muted-foreground">MX {row.contrato.contrato}</span></>}
+                              <span className="block truncate text-xs text-muted-foreground">MX {row.contrato.contrato}</span>
+                              {dateWarning}</>}
+                            {(column.id === "system:issued-on" || column.id === "workspace:due-on"
+                              || column.id === "workspace:erp-paid-on" || column.id === "system:last-receipt") &&
+                              <span className="block whitespace-nowrap text-sm tabular-nums">{text}</span>}
                             {column.id === "workspace:party" && <>
                               <span className="block truncate">{row.contrato.agricultor || "—"}</span>
                               <span className="block truncate text-xs text-muted-foreground">{row.terms?.product || "—"}</span>
@@ -255,7 +255,7 @@ export function ContractsTable({
                             {text}
                           </Badge>
                         ) : isOriginal(column) && column.label.trim().toUpperCase() === "CONTRATO" ? (
-                          detailButton(text)
+                          <>{detailButton(text)}{dateWarning}</>
                         ) : (
                           <>
                             <span className="block truncate">{text || "—"}</span>
@@ -280,77 +280,15 @@ export function ContractsTable({
         </table>
       </div>
       <Sheet open={!!detailRow} onOpenChange={(open) => { if (!open) setDetail(null); }}>
-        {detailRow && <SheetContent className="overflow-y-auto" onCloseAutoFocus={(event) => {
-          if (detailTrigger.current?.isConnected) {
-            event.preventDefault();
-            detailTrigger.current.focus();
-          }
-        }}>
-          <SheetHeader>
-            <SheetTitle>{compact && detailRow.contrato.contratoCliente
-              ? `Contrato cliente ${detailRow.contrato.contratoCliente}` : `Contrato MX ${detailRow.contrato.contrato}`}</SheetTitle>
-            <SheetDescription>{detailRow.account.issue ?? "Identificação e origem do contrato no cadastro."}</SheetDescription>
-          </SheetHeader>
-          <dl className="mt-4 space-y-3 break-words text-sm">
-            {compact && <div><dt className="font-medium">Contrato MX</dt><dd>{detailRow.contrato.contrato}</dd></div>}
-            <div><dt className="font-medium">Cooperativa</dt><dd>{detailRow.contrato.empresa || "—"}</dd></div>
-            <div>
-              <dt className="font-medium">Contrato cliente</dt>
-              <dd>{detailRow.contrato.contratoCliente || "—"}</dd>
-              {detailRow.contrato.contratoClienteHerdado &&
-                <dd className="text-muted-foreground">Referência anterior. A extração mais recente veio sem a coluna Contrato cliente.</dd>}
-            </div>
-            <div><dt className="font-medium">Contrato vinculado</dt><dd>{detailRow.contrato.contratoVinculado || "—"}</dd></div>
-            {detailRow.terms && <>
-              <div><dt className="font-medium">Produto</dt><dd>{detailRow.terms.product || "—"}</dd></div>
-              <div><dt className="font-medium">Preço por saca ({detailRow.contrato.moeda ?? "moeda do contrato"})</dt>
-                <dd>{detailRow.terms.sackPrice?.replace(".", ",") ?? "—"}</dd></div>
-              <div><dt className="font-medium">Datas do ERP</dt>
-                <dd>Contrato {displayCivil(detailRow.terms.issuedOn)} · vencimento {displayCivil(detailRow.terms.dueOn)}</dd>
-                <dd>Pagamento {displayCivil(detailRow.terms.erpPaidOn)}</dd></div>
-              <div><dt className="font-medium">Último recebimento conciliado</dt><dd>{displayCivil(detailRow.lastReceipt)}</dd></div>
-              <div><dt className="font-medium">Última conciliação</dt><dd>{detailRow.lastConfirmation ? formattedDate(detailRow.lastConfirmation) : "—"}</dd></div>
-            </>}
-            {detailRow.volume && <>
-              <div><dt className="font-medium">Volume contratado</dt><dd>{displayVolume(detailRow.volume.contracted)}</dd></div>
-              <div><dt className="font-medium">Volume financeiro conciliado</dt>
-                <dd>{displayVolume(detailRow.volume.settled)} · {displayVolume(detailRow.volume.settled, "sc")}</dd></div>
-              <div><dt className="font-medium">Saldo volumétrico</dt>
-                <dd>{displayVolume(detailRow.volume.balance)} · {displayVolume(detailRow.volume.balance, "sc")}</dd>
-                {detailRow.volume.issue && <dd className="text-muted-foreground">{volumeMessages[detailRow.volume.issue]}</dd>}</div>
-            </>}
-            {detailRow.account.balance !== null && detailRow.contrato.moeda &&
-              <div><dt className="font-medium">Saldo registrado</dt><dd>{formatBalance(detailRow.account.balance, detailRow.contrato.moeda)}</dd></div>}
-            {detailRow.contrato.pendencia && <>
-              <div><dt className="font-medium">Arquivo da pendência</dt><dd>{detailRow.contrato.pendencia.arquivo}</dd></div>
-              <div><dt className="font-medium">Importação da pendência</dt><dd>{formattedDate(detailRow.contrato.pendencia.importadoEm)}</dd></div>
-            </>}
-            {provenance && <>
-              <div><dt className="font-medium">Arquivo de origem</dt><dd>{provenance.arquivo}</dd></div>
-              <div><dt className="font-medium">Última importação do contrato</dt><dd>{formattedDate(provenance.importadoEm)}</dd></div>
-              <div><dt className="font-medium">Última alteração do cadastro financeiro</dt><dd>{formattedDate(provenance.atualizadoEm)}</dd></div>
-            </>}
-          </dl>
-          <h3 className="mt-5 text-sm font-semibold">Parcelas e estornos</h3>
-          {detailParcels?.length ? <ul className="mt-2 divide-y text-sm">
-            {detailParcels.map(({ payment, item }) => <li key={payment.id} className="py-2">
-              <p>{formatCents(item.brlCents)} · {displayCivil(item.receivedOn)} · {payment.bankLink?.origin === "ofx" ? "Extrato OFX" : "Manual"}</p>
-              <p className="text-xs text-muted-foreground">Confirmada em {formattedDate(payment.confirmedAt)}
-                {payment.reversedAt && ` · Estornada em ${formattedDate(payment.reversedAt)}`}
-                {item.ptaxMicros && ` · PTAX ${formatPtax(item.ptaxMicros)}`}
-                {item.volume?.kg && ` · ${displayVolume(item.volume.kg, "sc")} · ${displayVolume(item.volume.kg)}`}</p>
-            </li>)}
-          </ul> : <p className="mt-1 text-sm text-muted-foreground">Nenhuma parcela registrada.</p>}
-          {!!sourceColumns?.length && <details className="mt-4 border-t pt-3 text-sm">
-            <summary className="cursor-pointer font-semibold">Dados do GRL019</summary>
-            <dl className="mt-2 space-y-2 break-words">
-              {sourceColumns.filter(({ key }) => detailRow.contrato.original[key] != null && detailRow.contrato.original[key] !== "")
-                .map((column) => <div key={column.id}>
-                  <dt className="font-medium">{column.label}</dt>
-                  <dd>{detailRow.contrato.formattedIds?.[column.key] ?? originalText(detailRow.contrato.original[column.key], column)}</dd>
-                </div>)}
-            </dl>
-          </details>}
+        {detailRow && <SheetContent
+          className="flex w-full flex-col gap-0 overflow-hidden p-0 sm:w-[min(85vw,34rem)] sm:max-w-none lg:w-[max(28rem,40vw)] [&>button]:grid [&>button]:size-10 [&>button]:place-items-center"
+          onCloseAutoFocus={(event) => {
+            if (detailTrigger.current?.isConnected) {
+              event.preventDefault();
+              detailTrigger.current.focus();
+            }
+          }}>
+          <ContractDetail row={detailRow} compact={compact} sourceColumns={sourceColumns} history={history} />
         </SheetContent>}
       </Sheet>
       {rows.length === 0 && (

@@ -79,6 +79,12 @@ export function civilDate(value: unknown, date1904 = false): string | null {
 
 export const displayCivil = (value?: string | null) => value ? value.split("-").reverse().join("/") : "—";
 
+/** Compara datas civis normalizadas. Dados ausentes ou inválidos chegam como null. */
+export function contractChronology(issuedOn: string | null | undefined, receivedOn: string | null) {
+  if (!issuedOn || !receivedOn) return "unknown";
+  return issuedOn > receivedOn ? "later" : "compatible";
+}
+
 export function civilInCuiaba(date: Date) {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/Cuiaba", year: "numeric", month: "2-digit", day: "2-digit",
