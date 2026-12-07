@@ -6,6 +6,9 @@ export interface Grl019Contrato {
   original: RawRow;
   formattedIds?: Record<string, string>;
   contrato: string;
+  contratoCliente?: string;
+  codigoCooperativa?: string;
+  origem?: { arquivo: string; importadoEm: string; atualizadoEm: string; desatualizado: boolean };
   status: string;
   codClifor: string;
   agricultor: string;
@@ -16,12 +19,12 @@ export interface Grl019Contrato {
   dataPagamento: string;
   moeda: Moeda | null;
   moedaOriginal: string;
-  /** AJ — VALOR NEGOCIAÇÃO em centavos da moeda contratual. */
+  /** VALOR NEGOCIAÇÃO em centavos da moeda contratual. */
   valorNegociacaoCents: number | null;
-  /** AU — informativo, em centavos. */
+  /** VALOR CONTR. VINCULADO, informativo em centavos. */
   valorVinculadoCents: number | null;
   contratoVinculado: string;
-  /** AT — trading vinculada; null quando ausente. */
+  /** CLIFOR CONTR. VINCULADO, null quando ausente. */
   trading: string | null;
   observacao: string;
   tpFrete: string;
@@ -85,6 +88,7 @@ export function parseGrl019(rows: RawRow[]): Grl019Import {
     contratos.push({
       original: r,
       contrato,
+      contratoCliente: str(getCol(r, ["CONTRATO CLIENTE"])),
       status: str(getCol(r, ["STATUS CONTRATO"])),
       codClifor: str(getCol(r, ["COD.CLIFOR"])),
       agricultor: str(getCol(r, ["NOME/RAZÃO SOCIAL"])),

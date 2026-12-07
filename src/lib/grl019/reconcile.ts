@@ -51,7 +51,7 @@ export function candidateSearch(query: string) {
   const qDigits = query.replace(/\D/g, "");
   return (c: Grl019Contrato) => {
     if (!q) return true;
-    const hay = norm([c.agricultor, c.contrato, c.contratoVinculado, c.trading ?? "", c.codClifor, c.cpfCnpj].join(" "));
+    const hay = norm([c.agricultor, c.contrato, c.contratoCliente, c.contratoVinculado, c.trading ?? "", c.codClifor, c.cpfCnpj].join(" "));
     return hay.includes(q) || (qDigits.length >= 3 && c.cpfCnpj.replace(/\D/g, "").includes(qDigits));
   };
 }

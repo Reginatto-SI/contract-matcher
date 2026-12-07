@@ -148,7 +148,7 @@ function allocationRow(item: Allocation, farmer: string): Cell[] {
     contract.contract, contract.linkedContract, contract.currency,
     fixed(integer(contract.negotiatedCents), 100, isUsd ? usd : brl),
     isUsd ? fixed(integer(item.ptaxMicros), PTAX_SCALE, rateFormat) : null,
-    fixed(units, isUsd ? PTAX_SCALE : 100, isUsd ? usdExact : brl), fixed(cents, 100, brl), "Confirmada",
+    fixed(units, isUsd ? PTAX_SCALE : 100, isUsd ? usdExact : brl), fixed(cents, 100, brl), "Confirmada", contract.clientContract ?? null,
   ];
 }
 
@@ -224,9 +224,9 @@ export function buildGrl019Excel(history: readonly Reconciliation[], selection: 
   const contracts = sheet("GRL019 — Detalhamento dos contratos", generated.serial,
     ["Cooperativa", "Trading / Cliente", "Agricultor", "Contrato MX",
       "Contrato vinculado", "Moeda", "Valor original negociado (AJ)", "PTAX utilizada", "Conciliado na moeda contratual",
-      "Bruto conciliado (R$)", "Situação da conciliação"],
+      "Bruto conciliado (R$)", "Situação da conciliação", "Contrato cliente"],
     detail, [["Total geral", null, null, null, null, null, null, null, null, grandTotal]],
-    [31, 31, 28, 19, 21, 12, 33, 19, 36, 26, 26], detailHasReportNames);
+    [31, 31, 28, 19, 21, 12, 33, 19, 36, 26, 26, 22], detailHasReportNames);
 
   const book = XLSX.utils.book_new();
   book.Props = { Title: "GRL019 — Conciliações", CreatedDate: date };

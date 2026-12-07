@@ -79,6 +79,9 @@ export type Database = {
           import_id: string
           key: string
           negotiated_units: number
+          source_import_id: string | null
+          source_row: Json | null
+          source_current: boolean
           snapshot: Json | null
           trading: string | null
           updated_at: string
@@ -92,6 +95,9 @@ export type Database = {
           import_id: string
           key: string
           negotiated_units: number
+          source_import_id?: string | null
+          source_row?: Json | null
+          source_current?: boolean
           snapshot?: Json | null
           trading?: string | null
           updated_at?: string
@@ -104,6 +110,9 @@ export type Database = {
           import_id?: string
           key?: string
           negotiated_units?: number
+          source_import_id?: string | null
+          source_row?: Json | null
+          source_current?: boolean
           snapshot?: Json | null
           trading?: string | null
           updated_at?: string
@@ -118,6 +127,7 @@ export type Database = {
           id: string
           imported_at: string
           recebimentos: number
+          report_columns: Json | null
           report: string | null
           total_arquivo: number
           validated_revision: number | null
@@ -130,6 +140,7 @@ export type Database = {
           id: string
           imported_at?: string
           recebimentos?: number
+          report_columns?: Json | null
           report?: string | null
           total_arquivo?: number
           validated_revision?: number | null
@@ -141,6 +152,7 @@ export type Database = {
           id?: string
           imported_at?: string
           recebimentos?: number
+          report_columns?: Json | null
           report?: string | null
           total_arquivo?: number
           validated_revision?: number | null
@@ -232,6 +244,7 @@ export type Database = {
             }
             Returns: Json
           }
+      grl019_catalog_page: { Args: { p_after: string }; Returns: Json }
       grl019_data_revision: { Args: Record<PropertyKey, never>; Returns: Json }
       grl019_estornar:
         | { Args: { p_id: string }; Returns: string }

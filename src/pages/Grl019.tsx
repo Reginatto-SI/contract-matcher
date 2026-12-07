@@ -32,7 +32,7 @@ import {
 } from "@/lib/grl019/table-view";
 import { cn } from "@/lib/utils";
 
-const initialColumns: ReportColumn[] = GRL019_LAYOUT.requiredColumns.map((label) => ({
+const initialColumns: ReportColumn[] = [...GRL019_LAYOUT.requiredColumns, "CONTRATO CLIENTE"].map((label) => ({
   id: `original:${JSON.stringify([label, 0])}`,
   label, key: label, date: false, date1904: false,
 }));
@@ -125,7 +125,11 @@ export default function Grl019() {
   }, [loadFromCloud]);
 
   const originalColumns = report?.columns ?? initialColumns;
-  const columns = useMemo(() => [...originalColumns, ...systemColumns], [originalColumns]);
+  const columns = useMemo(() => {
+    const hasClientContract = originalColumns.some(({ label }) => label.trim().replace(/\s+/g, " ").toUpperCase() === "CONTRATO CLIENTE");
+    const clientColumn = initialColumns[initialColumns.length - 1];
+    return [...originalColumns, ...(hasClientContract ? [] : [clientColumn]), ...systemColumns];
+  }, [originalColumns]);
   const columnById = useMemo(() => new Map(columns.map((column) => [column.id, column])), [columns]);
   const preferences = useMemo(() => mergePreferences(columns, saved), [columns, saved]);
   const forcedColumns = new Set<string>(selected.size ? allocationColumnIds : []);
@@ -179,6 +183,7 @@ export default function Grl019() {
     const local = makeAccounts(report?.contratos ?? [], history, report?.columns, storedImport?.keys ?? undefined);
     report?.contratos.forEach((contract, index) => {
       const account = local.get(contract)!;
+      if (contract.origem?.desatualizado) account.issue ??= "Contrato desatualizado. Reimporte um registro válido da cooperativa.";
       if (!storedImport?.keys?.[index]) account.issue ??= "Contrato indisponível no cadastro vigente.";
     });
     return local;
@@ -251,10 +256,6 @@ export default function Grl019() {
       if (cloudNeedsReload(error)) setCloud("error");
       throw new Error(`Não foi possível salvar a importação. ${cloudErrorMessage(error)}`);
     }
-    setTrading([]);
-    setFarmers([]);
-    setAdvanced(emptyFilters);
-    setSort(null);
     setPtaxOverrides(new Map());
     clearSelection();
   }
@@ -370,6 +371,8 @@ export default function Grl019() {
       id: field, label, value: filterSelectionLabel(catalog.options[field], advanced.choices[field] ?? [], ""),
       remove: () => applyAdvanced({ ...advanced, choices: { ...advanced.choices, [field]: [] } }),
     })),
+    { id: "clientContract", label: "Contrato cliente", value: advanced.clientContract.trim(),
+      remove: () => applyAdvanced({ ...advanced, clientContract: "" }) },
     { id: "contract", label: "Contrato MX", value: advanced.contract.trim(), remove: () => applyAdvanced({ ...advanced, contract: "" }) },
     { id: "currency", label: "Moeda", value: advanced.currency, remove: () => applyAdvanced({ ...advanced, currency: "" }) },
     { id: "period", label: "Período", value: advanced.dateColumn && (advanced.from || advanced.to)
@@ -393,7 +396,7 @@ export default function Grl019() {
               <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
                 <FileSpreadsheet aria-hidden="true" className="size-3.5 shrink-0" />
                 <h2 className="min-w-0 max-w-full truncate font-medium text-foreground" title={report.arquivo}>{report.arquivo}</h2>
-                <span>{report.totalArquivo.toLocaleString("pt-BR")} registros · {report.contratos.length.toLocaleString("pt-BR")} recebimentos · {report.expedicoes.toLocaleString("pt-BR")} expedições</span>
+                <span>{report.totalArquivo.toLocaleString("pt-BR")} registros · {(report.totalArquivo - report.expedicoes).toLocaleString("pt-BR")} recebimentos · {report.expedicoes.toLocaleString("pt-BR")} expedições</span>
                 <time dateTime={storedImport.importedAt} title="Última importação">
                   · {new Date(storedImport.importedAt).toLocaleString("pt-BR", { timeZone: "America/Cuiaba", dateStyle: "short", timeStyle: "short" })}
                 </time>

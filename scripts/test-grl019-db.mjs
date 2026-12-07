@@ -43,10 +43,10 @@ const service = (statement) => role("service_role", statement);
 const revision = () => auth("SELECT public.grl019_data_revision()->>'revision';");
 
 function contract(id, options = {}) {
-  const { company = "Cooperativa A", code = "004", currency = "R$", aj = 100, trading = "Trading A", linked = "201", owner = "21" } = options;
+  const { company = "Cooperativa A", code = "004", currency = "R$", aj = 100, trading = "Trading A", linked = "201", owner = "21", client = "" } = options;
   return {
     original: {
-      "CONTRATO": id, "EMPRESA": company, "COD.EMPRESA": code, "MOEDA": currency, "VALOR NEGOCIAÇÃO": aj,
+      "CONTRATO": id, "CONTRATO CLIENTE": client, "EMPRESA": company, "COD.EMPRESA": code, "MOEDA": currency, "VALOR NEGOCIAÇÃO": aj,
       "CLIFOR CONTR. VINCULADO": trading, "CONTRATO VINCULADO": linked, "COD.CLIFOR": owner,
       "TP FATURAMENTO": "RECEBIMENTO",
     },
@@ -197,6 +197,11 @@ try {
   await assert.rejects(confirm("overdraw-after-parallel", 800, [allocation(saved.keys[7], 800)], firstImport, "7"),
     /grl019_insufficient_balance/);
 
+  // A migração só promove chaves aprovadas no relatório vigente da 0002.
+  await sql(await readFile(new URL("../drizzle/migrations/0003_grl019_cadastro_consolidado.sql", import.meta.url), "utf8"), true);
+  assert.equal(await auth("SELECT public.grl019_data_revision()->>'catalogVersion';"), "6");
+  assert.equal(await auth("SELECT jsonb_array_length(public.grl019_catalog_page('')->'rows');"), String(saved.keys.filter(Boolean).length));
+
   const changedRows = [contract("LEGACY", { company: "Cooperativa Renomeada" }), contract("USD-PART", { currency: "USD", aj: 10, linked: "999" }),
     contract("BRL-B", { code: "005", company: "Cooperativa B", owner: "999" }),
     contract("CONCURRENT", { aj: 11 }), contract("USD-FULL", { currency: "R$", aj: 1, trading: "Trading B" })];
@@ -238,6 +243,48 @@ try {
   await assert.rejects(confirm("fallback-overdraw", 6001, [allocation(fallback.keys[0], 6001)], renamedImport, renamed.revision),
     /grl019_insufficient_balance/);
 
+  const a = { company: "Cooperativa Sintética A", code: "40", client: "00071" };
+  const b = { company: "Cooperativa Sintética B", code: "41", client: "" };
+  const aId = randomUUID();
+  const aRows = [contract("SAME-MX", a), contract("A-ABSENT", a)];
+  const aSaved = await importReport(aId, renamedImport, await revision(), aRows, true);
+  const [aKey, absentKey] = aSaved.keys;
+  const aPayment = await confirm("phase-six-a", 4000, [allocation(aKey, 4000)], aId, aSaved.revision);
+  assert.equal(aPayment.allocations[0].contract.clientContract, "00071");
+  const bId = randomUUID();
+  const bSaved = await importReport(bId, aId, await revision(), [contract("SAME-MX", b)]);
+  const [bKey] = bSaved.keys;
+  assert.notEqual(aKey, bKey);
+  const bPayment = await confirm("phase-six-b", 1, [allocation(bKey, 1)], bId, bSaved.revision);
+  assert.equal(bPayment.allocations[0].contract.clientContract, "");
+  await confirm("phase-six-other-coop", 100, [allocation(aKey, 100)], bId, await revision());
+  const partialId = randomUUID();
+  const partialA = await importReport(partialId, bId, await revision(), [contract("SAME-MX", { ...a, client: "00072" })]);
+  assert.deepEqual(partialA.keys, [aKey]);
+  assert.equal(await sql(`SELECT source_current FROM public.grl019_contratos WHERE key = ${literal(absentKey)};`), "f");
+  await assert.rejects(confirm("phase-six-absent", 1, [allocation(absentKey, 1)], partialId, partialA.revision),
+    /grl019_contract_unavailable/);
+  await assert.rejects(confirm("phase-six-balance", 5901, [allocation(aKey, 5901)], partialId, partialA.revision),
+    /grl019_insufficient_balance/);
+  await assert.rejects(confirm("phase-six-mix", 2, [allocation(aKey, 1), allocation(bKey, 1)], partialId, partialA.revision),
+    /grl019_company_mismatch/);
+
+  const mixedId = randomUUID();
+  const mixed = await importReport(mixedId, partialId, await revision(), [contract("SAME-MX", a), contract("SAME-MX", b)]);
+  assert.deepEqual(mixed.keys, [aKey, bKey]);
+  const conflictId = randomUUID();
+  const conflict = await importReport(conflictId, mixedId, await revision(), [
+    contract("SAME-MX", { ...a, aj: 101 }), contract("SAME-MX", b), contract("SAME-MX", b),
+  ]);
+  assert.deepEqual(conflict.keys, [null, null, null]);
+  await assert.rejects(confirm("phase-six-conflict", 1, [allocation(aKey, 1)], conflictId, conflict.revision),
+    /grl019_contract_unavailable/);
+  const catalog = JSON.parse(await auth("SELECT public.grl019_catalog_page('');"));
+  assert.equal(catalog.rows.filter(({ key }) => key === aKey || key === bKey).length, 2);
+  assert.equal(catalog.rows.find(({ key }) => key === aKey).source_import_id, mixedId);
+  assert.equal(await sql("SELECT allocations->0->'contract'->>'clientContract' FROM public.grl019_conciliacoes WHERE id = 'phase-six-a';"), "00071");
+  assert.equal(await sql("SELECT count(*) FROM public.grl019_imports WHERE report IS NOT NULL;"), "1");
+
   const globalAttempts = await Promise.all(Array.from({ length: 36 }, (_, index) =>
     service(`SELECT public.grl019_begin_team_login('${generation}', 'unique-${index}');`)));
   assert.equal(globalAttempts.filter(Boolean).length, 33);
@@ -246,9 +293,10 @@ try {
   assert.equal(await role("authenticated", "SELECT public.grl019_session_ok();", claims(session, { app_metadata: { pwv: nextGeneration } })), "f");
   await assert.rejects(auth("SELECT public.grl019_data_revision();"), /grl019_forbidden/);
   assert.equal(await auth("SELECT count(*) FROM public.grl019_imports;"), "0");
+  await assert.rejects(auth("SELECT public.grl019_catalog_page('');"), /grl019_forbidden/);
   await assert.rejects(service(`SELECT public.grl019_finish_team_login('${generation}', ${attempt}, '${user}', gen_random_uuid());`),
     /grl019_login_disabled/);
-  console.log("Postgres 17 isolado: migrations legadas e incremental, RLS, revogação, rate limit concorrente, cadastro oficial, USD, estorno e concorrência aprovados.");
+  console.log("Postgres 17 isolado: migrations legadas e incremental, RLS, revogação, rate limit concorrente, cadastro consolidado, USD, estorno e concorrência aprovados.");
 } finally {
   await docker(["stop", container]).catch(() => undefined);
 }

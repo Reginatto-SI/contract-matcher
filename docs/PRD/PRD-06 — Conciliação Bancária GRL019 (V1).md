@@ -313,6 +313,17 @@ Mapeamento de referência (letras apenas informativas; usar nomes exatos dos cab
 - Persistência e leitura precisam refletir o conjunto ativo consolidado, não apenas as chaves do último relatório. Migrar o estado existente sem duplicar contratos ou reativar automaticamente registros históricos ausentes/conflitantes. Preservar revisão, atomicidade, idempotência, validação de servidor e desempenho (não duplicar arquivos completos sem necessidade). Definir transição compatível com dados existentes após conferir a versão efetivamente aplicada no ambiente.
 - Aceite: ambos os layouts importam corretamente; pesquisa pelo contrato comercial encontra os registros esperados; identificador vazio não impede conciliar; cooperativas distintas com mesmo contrato ficam isoladas; importações A → B → A e A+B preservam registros e histórico, inclusive conflitos e extrações parciais; nenhum impacto no GRL053.
 
+**Estado da implementação.** A Fase 06 foi preparada para revisão. A migration 0003 promove somente as chaves verificadas do relatório vigente na 0002. A origem de cada linha aprovada acompanha o cadastro. Na troca de relatório, somente as linhas que precisam permanecer consultáveis são retidas com seus metadados. O cadastro é lido em páginas, com validação da revisão antes e depois da leitura. O detalhe mostra o arquivo de origem, a data da última importação válida e a última alteração do cadastro financeiro.
+
+Uma extração mantém disponíveis contratos das outras cooperativas. Dentro de uma cooperativa presente na extração, registros ausentes, duplicados ou financeiramente conflitantes permanecem consultáveis com o saldo registrado e exigem uma linha válida antes de nova confirmação. A leitura do histórico preserva os snapshots existentes. Novas confirmações registram o contrato cliente a partir dos dados de origem verificados pelo servidor.
+
+**Homologação pendente no Lovable Preview**
+
+1. Conferir em um ambiente de homologação se a migration 0002 está aplicada e se `team-login` atesta uma nova sessão na geração ativa. Verificar o acesso com senha e a ausência de acesso sem sessão atestada. Coordenar a disponibilização da 0003 com o frontend da Fase 06.
+2. Importar planilhas sintéticas de 58 e 59 colunas. Conferir contrato cliente com zeros à esquerda e vazio, pesquisa global, filtro avançado, ordenação, preferências de colunas e drawer.
+3. Importar A → B → A e A+B com o mesmo número MX em cooperativas distintas. Recarregar e conferir a origem, os saldos independentes e o bloqueio de um pagamento misto. Reimportar uma extração parcial e verificar os bloqueios de ausência, duplicidade e conflito.
+4. Confirmar e estornar uma conciliação sintética. Comparar histórico e Excel antes e depois da reimportação. Abrir a Central e executar uma conferência GRL053 com dados sintéticos.
+
 ### 13.3. Fase 07 — Volume financeiro equivalente e datas
 
 Regras confirmadas: saca de 60 kg para todos os produtos do módulo; PESO CONTRATADO em kg, PREÇO UNIT. S/ICMS é preço negociado por saca na moeda V do layout anterior (W no novo), BRL ou USD; VALOR NEGOCIAÇÃO continua sendo a base financeira homologada, não VALOR CONTR. VINCULADO. Referir-se aos cabeçalhos, não às letras. A amostra de cinco contratos BRL de milho é coerente com peso / 60 × preço da saca, arredondado em centavos; validar também USD, outras condições e casos-limite com dados sintéticos e amostra USD quando disponível.

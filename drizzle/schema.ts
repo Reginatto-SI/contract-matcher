@@ -39,6 +39,7 @@ export const grl019Imports = pgTable("grl019_imports", {
   receipts: integer("recebimentos").notNull().default(0),
   shipments: integer("expedicoes").notNull().default(0),
   report: text("report"),
+  reportColumns: jsonb("report_columns"),
   contractKeys: jsonb("contract_keys"),
   validatedRevision: bigint("validated_revision", { mode: "number" }),
 }, (table) => [
@@ -57,6 +58,9 @@ export const grl019Contracts = pgTable("grl019_contratos", {
   updatedAt: date("updated_at").notNull().defaultNow(),
   snapshot: jsonb("snapshot"),
   companyScope: text("company_scope"),
+  sourceImportId: uuid("source_import_id"),
+  sourceRow: jsonb("source_row"),
+  sourceCurrent: boolean("source_current").notNull().default(false),
 }, (table) => [
   check("grl019_contratos_currency_check", sql`${table.currency} in ('BRL', 'USD')`),
   check("grl019_contratos_negotiated_units_check", sql`${table.negotiatedUnits} > 0`),

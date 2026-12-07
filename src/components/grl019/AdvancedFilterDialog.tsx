@@ -109,6 +109,11 @@ export function AdvancedFilterDialog({ catalog, disabled, filters, onApply }: Pr
                     <Input id="grl019-contract-filter" value={draft.contract} placeholder="Número do contrato"
                       onChange={(event) => setDraft({ ...draft, contract: event.target.value })} />
                   </div>
+                  <div className="min-w-0 space-y-1.5">
+                    <Label htmlFor="grl019-client-contract-filter">Contrato cliente</Label>
+                    <Input id="grl019-client-contract-filter" value={draft.clientContract}
+                      onChange={(event) => setDraft({ ...draft, clientContract: event.target.value })} />
+                  </div>
                 </div>
               </TabsContent>
               <TabsContent value="period" className="mt-0">

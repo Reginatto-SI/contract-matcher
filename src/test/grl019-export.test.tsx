@@ -17,16 +17,18 @@ function lastRow(sheet: XLSX.WorkSheet) {
 }
 
 it("grava e lê uma única conciliação confirmada, com valores numéricos e identificadores de texto", () => {
-  const { filename, book, bytes } = openWorkbook(demoHistory, ["DEMO-001"]);
+  const history = structuredClone(demoHistory);
+  history[0].allocations[0].contract.clientContract = "000543";
+  const { filename, book, bytes } = openWorkbook(history, ["DEMO-001"]);
   expect(filename).toBe("GRL019-conciliacoes-2026-12-05.xlsx");
   expect(book.SheetNames).toEqual(["Resumo por agricultor", "Detalhamento dos contratos"]);
   const detail = book.Sheets[book.SheetNames[1]];
   expect(detail.B2).toMatchObject({ t: "n", z: "dd/mm/yyyy hh:mm" });
-  const [headers, first, second] = XLSX.utils.sheet_to_json(detail, { header: 1, range: "A5:K7" });
+  const [headers, first, second] = XLSX.utils.sheet_to_json(detail, { header: 1, range: "A5:L7" });
   expect(headers).toEqual([
     "Cooperativa", "Trading / Cliente", "Agricultor", "Contrato MX", "Contrato vinculado", "Moeda",
     "Valor original negociado (AJ)", "PTAX utilizada", "Conciliado na moeda contratual", "Bruto conciliado (R$)",
-    "Situação da conciliação",
+    "Situação da conciliação", "Contrato cliente",
   ]);
   expect(first).not.toContain("DEMO-001");
   expect(second).not.toContain("DEMO-001");
@@ -38,6 +40,8 @@ it("grava e lê uma única conciliação confirmada, com valores numéricos e id
   expect(detail.I7.v).toBe(demoHistory[0].allocations[1].units / 1_000_000);
   expect(detail.J7).toMatchObject({ t: "n", v: 256.17, z: "[$R$-416] #,##0.00" });
   expect(detail.K7.v).toBe("Confirmada");
+  expect(detail.L6).toMatchObject({ t: "s", v: "000543" });
+  expect(detail.L7).toBeUndefined();
   expect(detail[`J${lastRow(detail)}`].v).toBe(1256.17);
 
   const zip = XLSX.CFB ?? (XLSX as typeof XLSX & { default?: typeof XLSX }).default?.CFB;
@@ -45,7 +49,7 @@ it("grava e lê uma única conciliação confirmada, com valores numéricos e id
   const xml = (name: string) => new TextDecoder().decode(zip.find(archive, name).content);
   expect(new Set(archive.FullPaths).size).toBe(archive.FullPaths.length);
   expect(xml("/xl/worksheets/sheet2.xml")).toContain('<pane ySplit="5" topLeftCell="A6"');
-  expect(xml("/xl/worksheets/sheet2.xml")).toContain('<autoFilter ref="A5:K7"/>');
+  expect(xml("/xl/worksheets/sheet2.xml")).toContain('<autoFilter ref="A5:L7"/>');
   expect(xml("/xl/styles.xml")).toContain('fgColor rgb="FFDCE8F4"');
 });
 
