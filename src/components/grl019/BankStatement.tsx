@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { bankContext, bankError, classifyBankEntry, listBankEntries, type BankAccount, type BankEntry } from "@/lib/grl019/ofx-store";
+import { associationReviewMessages, bankContext, bankError, classifyBankEntry, listBankEntries, type BankAccount, type BankEntry } from "@/lib/grl019/ofx-store";
 import { displayCivil } from "@/lib/grl019/volume";
 import { formatCents } from "@/lib/grl019/money";
 import { OfxImportDialog } from "./OfxImportDialog";
@@ -80,6 +80,7 @@ export function BankStatement() {
   }, [filters, refresh]);
 
   const companies = [...new Map(accounts.map(({ scope, company }) => [scope, company]))];
+  const accountsForReview = accounts.filter((account) => account.associationReview);
   const filteredAccounts = accounts.filter(({ scope }) => !filters.scope || scope === filters.scope);
   const visibleColumns = columns.filter(({ id }) => !hidden.includes(id));
   const pages = Math.max(1, Math.ceil((listing?.total ?? 0) / 30));
@@ -125,11 +126,13 @@ export function BankStatement() {
           <Input id="bank-query" maxLength={120} value={filters.query} onChange={(event) => change({ query: event.target.value })} /></div>
         <div className="min-w-0 space-y-1"><Label htmlFor="bank-company">Cooperativa</Label>
           <select id="bank-company" className={selectClass} value={filters.scope} onChange={(event) => change({ scope: event.target.value, accountId: "" })}>
-            <option value="">Todas</option>{companies.map(([scope, company]) => <option key={scope} value={scope}>{company}</option>)}
+            <option value="">Todas</option>{companies.map(([scope, company]) => <option key={scope} value={scope}>{company}{scope.startsWith("code:") ? ` · ${scope.slice(5)}` : " · vínculo por nome"}</option>)}
           </select></div>
         <div className="min-w-0 space-y-1"><Label htmlFor="bank-account">Conta bancária</Label>
           <select id="bank-account" className={selectClass} value={filters.accountId} onChange={(event) => change({ accountId: event.target.value })}>
-            <option value="">Todas</option>{filteredAccounts.map(({ id, masked, company }) => <option key={id} value={id}>{masked} · {company}</option>)}
+            <option value="">Todas</option>{filteredAccounts.map(({ id, masked, company, scope, associationReview }) => <option key={id} value={id}>
+              {masked} · {company}{scope.startsWith("code:") ? ` · ${scope.slice(5)}` : " · vínculo por nome"}
+              {associationReview ? " · revisar vínculo" : ""}</option>)}
           </select></div>
         <div className="min-w-0 space-y-1"><Label htmlFor="bank-from">De</Label>
           <Input id="bank-from" type="date" value={filters.from} onChange={(event) => change({ from: event.target.value })} /></div>
@@ -145,6 +148,14 @@ export function BankStatement() {
             <option value="review">Revisão</option><option value="nonGrain">Fora de grãos</option>
           </select></div>
       </div>
+      {accountsForReview.length > 0 && <details className="border-b px-3 py-2 text-sm">
+        <summary>Vínculos de contas para revisão ({accountsForReview.length})</summary>
+        <ul className="mt-1 space-y-1 text-xs text-muted-foreground">
+          {accountsForReview.map(({ id, company, masked, associationReview }) => <li key={id}>
+            {masked} · {company}. {associationReview && associationReviewMessages[associationReview]}
+          </li>)}
+        </ul>
+      </details>}
       {notice && <p role="status" className="px-3 py-2 text-sm">{notice}</p>}
       {(listError || actionError) && <p role="alert" className="px-3 py-2 text-sm text-destructive">{listError || actionError}</p>}
       <div className="overflow-x-auto" aria-busy={loading}>

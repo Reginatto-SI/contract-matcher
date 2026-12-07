@@ -61,8 +61,9 @@ function report(rows, compact = false) {
     ...row, original: columns.map(({ key }) => row.original[key] ?? null),
   })) } : base;
 }
-const importReport = (id, previous, rev, rows, compact = false) => auth(`SELECT public.grl019_registrar_importacao(
-  ${literal(id)}, 'synthetic.xlsx', ${rows.length}, ${rows.length}, 0, ${literal(JSON.stringify(report(rows, compact)))}, ${literal(previous)}, ${literal(rev)});`)
+const importReportSql = (id, previous, rev, rows, compact) => `SELECT public.grl019_registrar_importacao(
+  ${literal(id)}, 'synthetic.xlsx', ${rows.length}, ${rows.length}, 0, ${literal(JSON.stringify(report(rows, compact)))}, ${literal(previous)}, ${literal(rev)});`;
+const importReport = (id, previous, rev, rows, compact = false) => auth(importReportSql(id, previous, rev, rows, compact))
   .then(JSON.parse).then((saved) => {
     const keys = Array(rows.length).fill(null);
     for (const [key, pos] of Object.entries(saved.keys)) keys[pos] = key;
@@ -583,10 +584,99 @@ try {
   await assert.rejects(role("authenticated", "SELECT public.grl019_ofx_list('{}');", claims(oldSession)), /grl019_forbidden/);
   await assert.rejects(auth("SELECT account FROM public.grl019_ofx_contas"), /permission denied/);
 
+  const fallbackBankImportId = randomUUID();
+  const legacyOwner = "Cooperativa Sintética Legada";
+  const namesake = "Cooperativa Sintética Homônima";
+  const nameScopeBank = "name:COOPERATIVA SINTÉTICA LEGADA";
+  const ambiguousScopeBank = "name:COOPERATIVA SINTÉTICA HOMÔNIMA";
+  await importReport(fallbackBankImportId, resolvedVolId, await revision(), [
+    contract("BANCO-LEGADO", { company: legacyOwner, code: "" }),
+    contract("BANCO-HOMONIMO", { company: namesake, code: "" }),
+  ], true);
+  const oldBankAccounts = ["000-SINT-FALLBACK", "000-SINT-HOMONIMA"];
+  for (const [index, scope] of [nameScopeBank, ambiguousScopeBank].entries()) {
+    await ofxImport([bankFile(oldBankAccounts[index], [rowOfx("historico")], scope)]);
+  }
+  const beforeAssociated = await ofxContext(oldBankAccounts);
+  const previousBankData = await ofxList({ scope: nameScopeBank });
+  await sql(await readFile(new URL("../drizzle/migrations/0008_grl019_vinculos_ofx_seguros.sql", import.meta.url), "utf8"), true);
+  const association = async (account) => {
+    const context = await ofxContext([account]);
+    return context.accounts.find(({ id }) => id === context.matches[0]);
+  };
+  assert.equal((await association(oldBankAccounts[0])).associationReview, null);
+  assert.ok((await ofxContext(oldBankAccounts)).companies.every(({ scope }) => scope.startsWith("code:")));
+  await assert.rejects(ofxImport([bankFile("000-SINT-SEM-CODIGO", [rowOfx("recusar")], nameScopeBank)]), /grl019_ofx_company_code/);
+  assert.deepEqual(await ofxImport(repeat), { new: 0, duplicates: 988, review: 0 });
+  assert.deepEqual(await ofxImport([bankFile(oldBankAccounts[0], [rowOfx("historico")])]), { new: 0, duplicates: 1, review: 0 });
+
+  const queuedWrites = (count) => `DO $$ BEGIN
+    FOR counter IN 1..160 LOOP
+      IF (SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = 19019 AND objid = 1 AND NOT granted) = ${count}
+        THEN RETURN; END IF;
+      PERFORM pg_sleep(0.025);
+    END LOOP;
+    RAISE EXCEPTION 'escritas OFX não aguardaram a operação concorrente';
+  END $$;`;
+  async function waitForGrantedLock() {
+    for (let attempt = 0; attempt < 30; attempt++) {
+      if (await sql("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND classid = 19019 AND objid = 1 AND granted);") === "t") return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.fail("a operação concorrente não adquiriu o lock");
+  }
+  const promotedId = randomUUID();
+  const promotionCommand = importReportSql(promotedId, fallbackBankImportId, await revision(), [
+    contract("BANCO-LEGADO", { company: legacyOwner, code: "81" }),
+    contract("BANCO-HOMONIMO-1", { company: namesake, code: "82" }),
+    contract("BANCO-HOMONIMO-2", { company: namesake, code: "83" }),
+  ], true);
+  const promotion = auth(`BEGIN; ${promotionCommand} ${queuedWrites(1)} COMMIT;`);
+  await waitForGrantedLock();
+  const [promoted, staleImport] = await Promise.allSettled([
+    promotion, ofxImport([bankFile(oldBankAccounts[0], [rowOfx("durante-promocao")])]),
+  ]);
+  assert.equal(promoted.status, "fulfilled", promoted.reason?.message);
+  assert.equal(Object.keys(JSON.parse(promoted.value).keys).length, 3);
+  assert.equal(staleImport.status, "rejected");
+  assert.match(staleImport.reason.message, /grl019_ofx_association_review/);
+  assert.equal((await association(oldBankAccounts[0])).associationReview, "changed");
+  assert.equal((await association(oldBankAccounts[1])).associationReview, "ambiguous");
+  const namesakeChoices = (await ofxContext(oldBankAccounts)).companies.filter(({ company }) => company === namesake);
+  assert.deepEqual(namesakeChoices.map(({ scope }) => scope).sort(), ["code:82", "code:83"]);
+  const renamedId = randomUUID();
+  await importReport(renamedId, promotedId, await revision(), [
+    contract("BANCO-LEGADO", { company: "Cooperativa Sintética Nome Atual", code: "81" }),
+  ], true);
+  assert.equal((await association(oldBankAccounts[0])).associationReview, "changed");
+  assert.deepEqual((await ofxContext(oldBankAccounts)).matches, beforeAssociated.matches);
+  assert.equal((await association(oldBankAccounts[0])).scope, nameScopeBank);
+  assert.deepEqual(await ofxList({ scope: nameScopeBank }), previousBankData);
+  assert.equal((await ofxList({ scope: "code:81" })).total, 0);
+  await assert.rejects(ofxImport([bankFile(oldBankAccounts[0], [rowOfx("recusar")], "code:81")]), /grl019_ofx_association_review/);
+  await assert.rejects(ofxImport([bankFile(oldBankAccounts[1], [rowOfx("recusar")])]), /grl019_ofx_association_review/);
+  const validAgain = await Promise.all(Array.from({ length: 2 }, () =>
+    ofxImport([bankFile(accountsOfx[0], [rowOfx("concorrente-v8")])])));
+  assert.deepEqual(validAgain.map((result) => result.new).sort(), [0, 1]);
+
   const globalAttempts = await Promise.all(Array.from({ length: 36 }, (_, index) =>
     service(`SELECT public.grl019_begin_team_login('${generation}', 'unique-${index}');`)));
   assert.equal(globalAttempts.filter(Boolean).length, 33);
-  await service(`SELECT public.grl019_rotate_team_sessions('${nextGeneration}');`);
+  // A rotação fica não confirmada até as duas escritas estarem na fila do mesmo lock.
+  const rotation = service(`BEGIN; SELECT public.grl019_rotate_team_sessions('${nextGeneration}');
+    ${queuedWrites(2)} COMMIT;`);
+  await waitForGrantedLock();
+  const [rotateResult, deniedImport, deniedClassify] = await Promise.allSettled([
+    rotation, ofxImport([bankFile(accountsOfx[0], [rowOfx("sessao-revogada")])]),
+    auth(`SELECT public.grl019_ofx_classify(${literal(mark.id)}, true);`),
+  ]);
+  assert.equal(rotateResult.status, "fulfilled", rotateResult.reason?.message);
+  for (const denial of [deniedImport, deniedClassify]) {
+    assert.equal(denial.status, "rejected");
+    assert.match(denial.reason.message, /grl019_forbidden/);
+  }
+  assert.equal(await sql("SELECT count(*) FROM public.grl019_ofx_lancamentos WHERE fitid = 'sessao-revogada'"), "0");
+  assert.equal(await sql(`SELECT non_grain FROM public.grl019_ofx_lancamentos WHERE id = ${literal(mark.id)};`), "f");
   assert.equal(await auth("SELECT public.grl019_session_ok();"), "f");
   assert.equal(await role("authenticated", "SELECT public.grl019_session_ok();", claims(session, { app_metadata: { pwv: nextGeneration } })), "f");
   await assert.rejects(auth("SELECT public.grl019_data_revision();"), /grl019_forbidden/);

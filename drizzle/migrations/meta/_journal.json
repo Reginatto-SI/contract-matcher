@@ -57,6 +57,13 @@
       "when": 1796653826470,
       "tag": "0007_grl019_extratos_ofx",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796655098694,
+      "tag": "0008_grl019_vinculos_ofx_seguros",
+      "breakpoints": true
     }
   ]
 }

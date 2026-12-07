@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Upload } from "lucide-react";
-import { bankContext, bankError, importStatements } from "@/lib/grl019/ofx-store";
+import { associationReviewMessages, bankContext, bankError, importStatements } from "@/lib/grl019/ofx-store";
 import { ofxLimits, parseSicrediOfx, type OfxStatement } from "@/lib/grl019/ofx";
 import { normalizeSearch } from "@/lib/grl019/table-view";
 import { Button } from "@/components/ui/button";
@@ -15,19 +15,22 @@ export function OfxImportDialog({ onImported }: { onImported: (message: string) 
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [statements, setStatements] = useState<OfxStatement[]>([]);
+  const [files, setFiles] = useState<{ statement: OfxStatement; name: string }[]>([]);
   const [context, setContext] = useState<Awaited<ReturnType<typeof bankContext>>>();
   const [selected, setSelected] = useState(new Map<string, string>());
-  const uniqueAccounts = [...new Set(statements.map(({ account }) => account))];
+  const uniqueAccounts = [...new Set(files.map(({ statement }) => statement.account))];
   const options = context?.companies.map(({ company, scope, code }) => ({
     label: company, id: scope, detail: code || undefined, search: normalizeSearch(`${company} ${code ?? ""}`),
   })) ?? [];
   const known = new Map(uniqueAccounts.map((account, index) =>
     [account, context?.accounts.find(({ id }) => id === context.matches[index])]));
-  const ready = !!context && statements.length > 0 && uniqueAccounts.every((account) => known.get(account) || selected.get(account));
+  const ready = !!context && files.length > 0 && uniqueAccounts.every((account) => {
+    const existing = known.get(account);
+    return existing ? !existing.associationReview : selected.has(account);
+  });
 
   function reset() {
-    setStatements([]);
+    setFiles([]);
     setContext(undefined);
     setSelected(new Map());
     setError("");
@@ -41,25 +44,25 @@ export function OfxImportDialog({ onImported }: { onImported: (message: string) 
       return;
     }
     setBusy(true);
-    const parsed: OfxStatement[] = [];
+    const parsed: { statement: OfxStatement; name: string }[] = [];
     try {
       for (const [index, file] of files.entries()) {
         try {
           if (!file.name.toLowerCase().endsWith(".ofx")) throw new Error("Selecione um arquivo .ofx.");
           const bytes = await file.arrayBuffer().catch(() => { throw new Error("Não foi possível ler o arquivo."); });
-          parsed.push(parseSicrediOfx(bytes));
+          parsed.push({ statement: parseSicrediOfx(bytes), name: file.name });
         } catch (cause) {
           setError(`Arquivo ${index + 1}. ${cause instanceof Error ? cause.message : "Não foi possível ler o OFX."}`);
           return;
         }
       }
-      if (parsed.reduce((sum, statement) => sum + statement.entries.length, 0) > ofxLimits.entries) {
+      if (parsed.reduce((sum, { statement }) => sum + statement.entries.length, 0) > ofxLimits.entries) {
         setError("O lote excede 12.000 lançamentos.");
         return;
       }
-      const accounts = await bankContext([...new Set(parsed.map(({ account }) => account))]);
+      const accounts = await bankContext([...new Set(parsed.map(({ statement }) => statement.account))]);
       setContext(accounts);
-      setStatements(parsed);
+      setFiles(parsed);
     } catch (cause) {
       setError(bankError(cause));
     } finally { setBusy(false); }
@@ -70,7 +73,7 @@ export function OfxImportDialog({ onImported }: { onImported: (message: string) 
     setBusy(true);
     setError("");
     try {
-      const result = await importStatements(statements.map((statement) => ({
+      const result = await importStatements(files.map(({ statement }) => ({
         ...statement, scope: known.get(statement.account)?.scope ?? selected.get(statement.account),
       })));
       setOpen(false);
@@ -89,18 +92,33 @@ export function OfxImportDialog({ onImported }: { onImported: (message: string) 
         <div className="space-y-2"><Label htmlFor="ofx-files">Arquivos OFX</Label>
           <Input id="ofx-files" type="file" accept=".ofx" multiple disabled={busy}
             onChange={(event) => void read(Array.from(event.target.files ?? []))} /></div>
-        {statements.length > 0 && <p className="text-sm">{statements.length} arquivo(s) · {uniqueAccounts.length} conta(s)</p>}
+        {files.length > 0 && <p className="text-sm">{files.length} arquivo(s) · {uniqueAccounts.length} conta(s)</p>}
         {uniqueAccounts.map((account, index) => {
           const existing = known.get(account);
           const scope = selected.get(account);
-          const files = statements.flatMap((statement, fileIndex) => statement.account === account ? [fileIndex + 1] : []);
-          return existing ? <p key={account} className="text-sm">Sicredi {mask(account)} · {existing.company}</p>
-            : <FilterMultiSelect key={account} id={`ofx-company-${index}`} label={`Cooperativa para a conta ${mask(account)} · arquivo(s) ${files.join(", ")}`}
-              single disabled={busy} options={options} value={scope ? [scope] : []}
-              onChange={([scope]) => setSelected((current) => new Map(current).set(account, scope ?? ""))} />;
+          const accountFiles = files.flatMap((file, fileIndex) =>
+            file.statement.account === account ? [{ name: file.name, index: fileIndex }] : []);
+          return <section key={account} className="space-y-1 rounded-md border p-2.5"
+            aria-label={`Conta Sicredi ${mask(account)}, arquivos ${accountFiles.map(({ index }) => index + 1).join(", ")}`}>
+            {existing ? <p className="text-sm">Sicredi {mask(account)} · {existing.company}</p>
+              : <FilterMultiSelect id={`ofx-company-${index}`} label={`Cooperativa para a conta ${mask(account)}`}
+                single disabled={busy} options={options} value={scope ? [scope] : []}
+                onChange={([value]) => setSelected((current) => {
+                  const next = new Map(current);
+                  if (value) next.set(account, value);
+                  else next.delete(account);
+                  return next;
+                })} />}
+            <ul aria-label="Arquivos da conta" className="break-all text-xs text-muted-foreground">
+              {accountFiles.map(({ name, index }) => <li key={index}>{name}</li>)}
+            </ul>
+            {existing?.associationReview && <p role="status" className="text-xs text-destructive">
+              {associationReviewMessages[existing.associationReview]}
+            </p>}
+          </section>;
         })}
         {uniqueAccounts.some((account) => !known.get(account)) && !options.length &&
-          <p role="status" className="text-sm">Importe contratos GRL019 aprovados da cooperativa para vincular esta conta.</p>}
+          <p role="status" className="text-sm">Importe contratos GRL019 aprovados com COD.EMPRESA para vincular esta conta.</p>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <DialogFooter><Button type="button" disabled={!ready || busy} onClick={() => void submit()}>
           {busy ? "Processando…" : "Registrar importação"}</Button></DialogFooter>

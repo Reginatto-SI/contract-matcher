@@ -2,11 +2,20 @@ import { supabase } from "@/integrations/supabase/client";
 import type { Json } from "@/integrations/supabase/types";
 import type { OfxStatement } from "./ofx";
 
+export type AssociationReview = "ambiguous" | "changed" | "unverified";
+
+export const associationReviewMessages: Record<AssociationReview, string> = {
+  ambiguous: "Identidade ambígua no GRL019. Revise o vínculo histórico antes de importar.",
+  changed: "A cooperativa passou a ter código. Revise o vínculo histórico antes de importar.",
+  unverified: "A identidade histórica não pôde ser validada no GRL019. Revise o vínculo antes de importar.",
+};
+
 export interface BankAccount {
   id: string;
   scope: string;
   company: string;
   masked: string;
+  associationReview: AssociationReview | null;
 }
 
 interface BankContext {
@@ -59,6 +68,8 @@ export function bankError(error: unknown) {
   switch (message) {
     case "grl019_forbidden": return "Sessão da equipe expirada. Entre novamente para acessar o extrato.";
     case "grl019_ofx_company": return "Selecione uma cooperativa válida do cadastro GRL019 para cada nova conta.";
+    case "grl019_ofx_company_code": return "Novos vínculos exigem uma cooperativa aprovada com COD.EMPRESA no GRL019.";
+    case "grl019_ofx_association_review": return "A identidade da cooperativa mudou ou ficou ambígua. Reabra a importação para consultar o vínculo histórico.";
     case "grl019_ofx_association": return "A associação da conta mudou. Selecione os arquivos novamente para conferir o vínculo.";
     case "grl019_ofx_invalid": return "O lote contém dados incompatíveis. Nenhum lançamento deste envio foi gravado.";
   }
