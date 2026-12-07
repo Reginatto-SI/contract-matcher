@@ -659,19 +659,171 @@ try {
     ofxImport([bankFile(accountsOfx[0], [rowOfx("concorrente-v8")])])));
   assert.deepEqual(validAgain.map((result) => result.new).sort(), [0, 1]);
 
+  await sql(await readFile(new URL("../drizzle/migrations/0009_grl019_conciliacao_integrada.sql", import.meta.url), "utf8"), true);
+  const integratedId = randomUUID();
+  const bankContract = (id, options) => {
+    const row = volumeRow(id, options);
+    row.original.EMPRESA = "Cooperativa Volumétrica";
+    row.original["COD.EMPRESA"] = "71";
+    return row;
+  };
+  const integrated = await importReport(integratedId, renamedId, await revision(), [
+    bankContract("INT-BRL"), bankContract("INT-USD", { weight: 60, price: 10, aj: 10, currency: "US$" }),
+    contract("INT-BRL", { company: "Cooperativa B", code: "72" }),
+    contract("INT-TRADING", { company: "Cooperativa Volumétrica", code: "71", trading: "Trading B" }),
+  ]);
+  const [bankBrl, bankUsd, otherCompany, otherTrading] = integrated.keys;
+  const statementDay = "2026-12-02";
+  const integratedFile = bankFile(accountsOfx[0], [
+    rowOfx("int-multi", 12000), rowOfx("int-usd", 1600), rowOfx("int-manual", 5000),
+    rowOfx("int-race", 100), rowOfx("int-debit", -100), rowOfx("int-non-grain", 50),
+  ]);
+  assert.deepEqual(await ofxImport([integratedFile]), { new: 6, duplicates: 0, review: 0 });
+  const bankRow = async (fitid, cents) => (await ofxList({ query: fitid })).rows.find((row) =>
+    row.fitid === fitid && (cents === undefined || row.cents === cents));
+  const multi = await bankRow("int-multi");
+  const usdOnly = await bankRow("int-usd");
+  const manualBank = await bankRow("int-manual");
+  const raceBank = await bankRow("int-race");
+  const debit = await bankRow("int-debit");
+  const nonGrain = await bankRow("int-non-grain");
+  const blockedLegacy = (await ofxList({ scope: nameScopeBank })).rows[0];
+  assert.equal(blockedLegacy.status, "review");
+  assert.equal(multi.status, "pending");
+  assert.equal(multi.availableCents, 12000);
+  const confirmBank = async (id, credit, amount, lines, rev, date = statementDay) => auth(
+    `SELECT public.grl019_confirmar(${literal(id)}, ${amount}, ${literal(lines)}::jsonb,
+      ${literal(integratedId)}, ${literal(rev ?? await revision())}, ${literal(date)}, ${literal(credit.id)});`).then(JSON.parse);
+  const linkManual = async (id, credit, rev) => auth(`SELECT public.grl019_ofx_link_manual(
+    ${literal(credit.id)}, ${literal(id)}, ${literal(rev ?? await revision())});`).then(JSON.parse);
+  await assert.rejects(confirmBank("int-block-debit", debit, 10, [allocation(bankBrl, 10)]), /grl019_ofx_unavailable/);
+  await assert.rejects(confirmBank("int-block-legacy", blockedLegacy, 10, [allocation(bankBrl, 10)]), /grl019_ofx_unavailable/);
+  await auth(`SELECT public.grl019_ofx_classify(${literal(nonGrain.id)}, true);`);
+  assert.equal((await bankRow("int-non-grain")).status, "nonGrain");
+  await assert.rejects(confirmBank("int-block-non-grain", nonGrain, 10, [allocation(bankBrl, 10)]), /grl019_ofx_unavailable/);
+  await assert.rejects(confirmBank("int-invalid-total", multi, 21, [allocation(bankBrl, 20)]), /grl019_total_mismatch/);
+  await assert.rejects(confirmBank("int-other-company", multi, 20, [allocation(otherCompany, 20)]), /grl019_ofx_scope/);
+  await assert.rejects(confirmBank("int-other-trading", multi, 20, [
+    allocation(bankBrl, 10), allocation(otherTrading, 10),
+  ]), /grl019_trading_mismatch/);
+  await assert.rejects(confirmBank("int-other-date", multi, 20, [allocation(bankBrl, 20)], null, day), /grl019_ofx_date/);
+  await assert.rejects(confirmBank("int-overflow", multi, 12001, [allocation(bankBrl, 12001)]), /grl019_ofx_balance/);
+  assert.equal((await bankRow("int-multi")).usedCents, 0);
+
+  const initialRevision = await revision();
+  const split = [allocation(bankBrl, 3000), allocation(bankUsd, 3000, 6_000_000, 5_000_000)];
+  const splitPayment = await confirmBank("int-split", multi, 6000, split, initialRevision);
+  assert.deepEqual(await confirmBank("int-split", multi, 6000, split, initialRevision), splitPayment);
+  await assert.rejects(confirmBank("int-split", manualBank, 6000, split, initialRevision), /grl019_id_conflict/);
+  await assert.rejects(confirm("int-split", 6000, split, integratedId, initialRevision, statementDay), /grl019_id_conflict/);
+  assert.equal(splitPayment.bankLink.origin, "ofx");
+  assert.equal(splitPayment.bankLink.bank.account, multi.account);
+  assert.ok(!JSON.stringify(splitPayment).includes(accountsOfx[0]));
+  assert.deepEqual(splitPayment.allocations.map(({ volume }) => kilograms(volume.kg)), [18, 36]);
+  assert.deepEqual((await ofxList({ situation: "partial", query: "int-multi" })).rows.map(({ usedCents, availableCents }) =>
+    [usedCents, availableCents]), [[6000, 6000]]);
+
+  const usdSettled = await confirmBank("int-usd-final", usdOnly, 1600, [allocation(bankUsd, 1600, 4_000_000, 4_000_000)]);
+  assert.equal(usdSettled.allocations[0].financialBalanceUnits, 0);
+  assert.equal(kilograms(usdSettled.allocations[0].volume.kg), 24);
+  await assert.rejects(confirmBank("int-over-remainder", multi, 6001, [allocation(bankBrl, 6001)]), /grl019_ofx_balance/);
+  const finalBrl = await confirmBank("int-brl-rest", multi, 6000, [allocation(bankBrl, 6000)]);
+  assert.equal(finalBrl.allocations[0].financialBalanceUnits, 91000);
+  assert.equal((await bankRow("int-multi")).status, "reconciled");
+  await assert.rejects(auth(`SELECT public.grl019_ofx_classify(${literal(multi.id)}, true);`), /grl019_ofx_unavailable/);
+  await reverse("int-split");
+  assert.equal((await bankRow("int-multi")).availableCents, 6000);
+  const restoredBank = await confirmBank("int-restored", multi, 6000, [
+    allocation(bankBrl, 3000), allocation(bankUsd, 3000, 6_000_000, 5_000_000),
+  ]);
+  assert.equal(restoredBank.allocations[1].financialBalanceUnits, 0);
+  assert.equal(kilograms(restoredBank.allocations[1].volume.kg), 36);
+  assert.equal(await auth("SELECT count(*) FROM public.grl019_ofx_vinculos WHERE reconciliation_id = 'int-split';"), "1");
+
+  assert.deepEqual(await ofxImport([integratedFile]), { new: 0, duplicates: 6, review: 0 });
+  assert.equal((await bankRow("int-multi")).usedCents, 12000);
+  await ofxImport([bankFile(accountsOfx[0], [rowOfx("int-multi", 12001)])]);
+  const conflictAfter = await bankRow("int-multi", 12000);
+  assert.equal(conflictAfter.status, "review");
+  assert.equal((await bankRow("int-multi", 12001)).status, "review");
+  assert.equal(conflictAfter.usedCents, 12000);
+  await reverse("int-restored");
+  assert.equal((await bankRow("int-multi", 12000)).availableCents, 6000);
+  await assert.rejects(confirmBank("int-block-conflict", conflictAfter, 10, [allocation(bankBrl, 10)]), /grl019_ofx_unavailable/);
+  const replay = await confirmBank("int-split", multi, 6000, split, initialRevision);
+  assert.ok(replay.reversedAt);
+  assert.deepEqual(replay.allocations, splitPayment.allocations);
+
+  await confirm("int-manual-date", 100, [allocation(bankBrl, 100)], integratedId, await revision(), day);
+  await assert.rejects(linkManual("int-manual-date", manualBank), /grl019_ofx_date/);
+  await confirm("int-manual-company", 100, [allocation(otherCompany, 100)], integratedId, await revision(), statementDay);
+  await assert.rejects(linkManual("int-manual-company", manualBank), /grl019_ofx_scope/);
+  await assert.rejects(linkManual("int-split", multi), /grl019_ofx_manual/);
+  await assert.rejects(linkManual("int-usd-final", usdOnly), /grl019_ofx_manual/);
+  await assert.rejects(linkManual("legacy-payment", manualBank), /grl019_ofx_scope/);
+  await confirm("int-manual-payment", 3000, [allocation(bankBrl, 3000)], integratedId, await revision(), statementDay);
+  const beforeLink = await sql("SELECT to_jsonb(r) FROM public.grl019_conciliacoes r WHERE id = 'int-manual-payment';");
+  const beforeLinkRevision = await revision();
+  await assert.rejects(linkManual("int-manual-payment", manualBank, initialRevision), /grl019_history_changed/);
+  const manualLink = await linkManual("int-manual-payment", manualBank, beforeLinkRevision);
+  assert.deepEqual(await linkManual("int-manual-payment", manualBank, beforeLinkRevision), manualLink);
+  assert.equal(Number(manualLink.revision), Number(beforeLinkRevision) + 1);
+  assert.equal(await sql("SELECT to_jsonb(r) FROM public.grl019_conciliacoes r WHERE id = 'int-manual-payment';"), beforeLink);
+  assert.equal((await bankRow("int-manual")).availableCents, 2000);
+  await reverse("int-manual-payment");
+  assert.equal((await bankRow("int-manual")).availableCents, 5000);
+  await assert.rejects(linkManual("int-manual-payment", manualBank), /grl019_ofx_manual/);
+
+  await ofxImport([bankFile("000-SINT-MANUAL-LEGADO", [rowOfx("int-manual-legacy", 4000)], "code:4")]);
+  await linkManual("legacy-payment", await bankRow("int-manual-legacy"));
+  assert.equal((await bankRow("int-manual-legacy")).status, "reconciled");
+  assert.equal(await sql("SELECT allocations->0 ? 'receivedOn' FROM public.grl019_conciliacoes WHERE id = 'legacy-payment';"), "f");
+
+  await auth(`SELECT public.grl019_ofx_classify(${literal(nonGrain.id)}, false);`);
+  const staleCreditRevision = await revision();
+  const classification = auth(`BEGIN; SELECT public.grl019_ofx_classify(${literal(nonGrain.id)}, true);
+    ${queuedWrites(1)} COMMIT;`);
+  await waitForGrantedLock();
+  const staleConfirmation = auth(`BEGIN ISOLATION LEVEL REPEATABLE READ;
+    SELECT public.grl019_confirmar('int-stale-snapshot', 10, ${literal([allocation(bankBrl, 10)])}::jsonb,
+      ${literal(integratedId)}, ${literal(staleCreditRevision)}, ${literal(statementDay)}, ${literal(nonGrain.id)});
+    COMMIT;`);
+  const [classified, staleCredit] = await Promise.allSettled([classification, staleConfirmation]);
+  assert.equal(classified.status, "fulfilled", classified.reason?.message);
+  assert.equal(staleCredit.status, "rejected");
+  assert.match(staleCredit.reason.message, /could not serialize access due to concurrent update/);
+  assert.equal(await sql("SELECT count(*) FROM public.grl019_conciliacoes WHERE id = 'int-stale-snapshot';"), "0");
+
+  const bankRaceRev = await revision();
+  const racing = await Promise.allSettled(["int-race-a", "int-race-b"].map((id) =>
+    confirmBank(id, raceBank, 100, [allocation(bankBrl, 100)], bankRaceRev)));
+  assert.equal(racing.filter(({ status }) => status === "fulfilled").length, 1);
+  assert.match(racing.find(({ status }) => status === "rejected").reason.message, /grl019_history_changed/);
+  await assert.rejects(confirmBank("int-race-c", raceBank, 1, [allocation(bankBrl, 1)]), /grl019_ofx_balance/);
+  assert.equal((await bankRow("int-race")).usedCents, 100);
+
+  await assert.rejects(role("anon", "SELECT * FROM public.grl019_ofx_vinculos;"), /permission denied/);
+  assert.equal(await role("authenticated", "SELECT count(*) FROM public.grl019_ofx_vinculos;", claims(oldSession)), "0");
+  await assert.rejects(auth("DELETE FROM public.grl019_ofx_vinculos;"), /permission denied/);
+  await assert.rejects(auth("SELECT grl019_private.grl019_confirmar(NULL,NULL,NULL,NULL,NULL,NULL);"), /permission denied/);
+  await assert.rejects(auth("SELECT public.grl019_confirmar(NULL,NULL,NULL,NULL,NULL);"), /permission denied/);
+
   const globalAttempts = await Promise.all(Array.from({ length: 36 }, (_, index) =>
     service(`SELECT public.grl019_begin_team_login('${generation}', 'unique-${index}');`)));
   assert.equal(globalAttempts.filter(Boolean).length, 33);
-  // A rotação fica não confirmada até as duas escritas estarem na fila do mesmo lock.
+  // A rotação só confirma após as escritas bancárias e financeiras entrarem na fila.
+  const rotationRev = await revision();
   const rotation = service(`BEGIN; SELECT public.grl019_rotate_team_sessions('${nextGeneration}');
-    ${queuedWrites(2)} COMMIT;`);
+    ${queuedWrites(4)} COMMIT;`);
   await waitForGrantedLock();
-  const [rotateResult, deniedImport, deniedClassify] = await Promise.allSettled([
+  const [rotateResult, deniedImport, deniedClassify, deniedConfirmation, deniedLink] = await Promise.allSettled([
     rotation, ofxImport([bankFile(accountsOfx[0], [rowOfx("sessao-revogada")])]),
     auth(`SELECT public.grl019_ofx_classify(${literal(mark.id)}, true);`),
+    confirmBank("int-revoked", manualBank, 100, [allocation(bankBrl, 100)], rotationRev),
+    linkManual("int-manual-date", manualBank, rotationRev),
   ]);
   assert.equal(rotateResult.status, "fulfilled", rotateResult.reason?.message);
-  for (const denial of [deniedImport, deniedClassify]) {
+  for (const denial of [deniedImport, deniedClassify, deniedConfirmation, deniedLink]) {
     assert.equal(denial.status, "rejected");
     assert.match(denial.reason.message, /grl019_forbidden/);
   }
@@ -685,7 +837,7 @@ try {
   await assert.rejects(auth("SELECT public.grl019_catalog_page('');"), /grl019_forbidden/);
   await assert.rejects(service(`SELECT public.grl019_finish_team_login('${generation}', ${attempt}, '${user}', gen_random_uuid());`),
     /grl019_login_disabled/);
-  console.log("Postgres 17 isolado: migrations legadas e incremental, RLS, revogação, rate limit concorrente, cadastro consolidado, datas e volume financeiro em BRL e USD, estornos, concorrência e importação OFX de 988 lançamentos aprovados.");
+  console.log("Postgres 17 isolado: migrations legadas e incremental, RLS, revogação, rate limit concorrente, cadastro consolidado, datas e volume financeiro em BRL e USD, estornos, concorrência e importação OFX de 988 lançamentos, conciliação bancária integrada e vínculos manuais aprovados.");
 } finally {
   await docker(["stop", container]).catch(() => undefined);
 }

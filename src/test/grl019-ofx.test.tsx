@@ -1,6 +1,8 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { BankStatement } from "@/components/grl019/BankStatement";
+import type { BankEntry } from "@/lib/grl019/ofx-store";
+import { demoHistory } from "./fixtures/grl019-export";
 import { parseSicrediOfx, type OfxStatement } from "@/lib/grl019/ofx";
 
 const api = vi.hoisted(() => ({ context: vi.fn(), list: vi.fn(), persist: vi.fn(), classify: vi.fn() }));
@@ -9,6 +11,11 @@ vi.mock("@/lib/grl019/ofx-store", async (original) => ({
   bankContext: api.context, listBankEntries: api.list, importStatements: api.persist,
   classifyBankEntry: api.classify, bankError: () => "Falha simulada.",
 }));
+
+const statementProps = {
+  active: true, history: [], revision: "1", historyReady: true, busy: false, canStart: true,
+  onStart: vi.fn(), onAssociate: vi.fn(), onReload: vi.fn(),
+};
 
 const timezone = (offset: string) => "[" + offset + "]";
 const sicrediZone = timezone("-3:GMT");
@@ -82,7 +89,8 @@ it("associa várias contas no primeiro lote, reconhece o vínculo após recarreg
   let persisted = false;
   let nonGrain = false;
   let identityChanged = false;
-  const saved: { id: string; company: string; account: string; postedOn: string; memo: string; reference: null; fitid: string; cents: number; review: null; startOn: string; endOn: string; importedAt: string } = {
+  const saved: BankEntry = {
+    scope: "code:71", associationReview: null, nonGrain: false, status: "debit", usedCents: 0, availableCents: 0,
     id: "linha-a", company: companies[0].company, account: "•••• 34-0", postedOn: "2026-12-01",
     memo: "Tarifa sintética", reference: null, fitid: "00002", cents: -1, review: null, startOn: "2026-12-01", endOn: "2026-12-05", importedAt: "2026-12-07T12:00:00Z",
   };
@@ -92,7 +100,8 @@ it("associa várias contas no primeiro lote, reconhece o vínculo após recarreg
     })) : [],
     companies, matches: accounts.map((_, i) => persisted ? accountIds[i] : null),
   }));
-  api.list.mockImplementation(async () => ({ rows: persisted ? [{ ...saved, nonGrain }] : [], total: persisted ? 1 : 0 }));
+  api.list.mockImplementation(async () => ({ rows: persisted ? [{ ...saved, nonGrain,
+    status: nonGrain ? "nonGrain" : "debit" }] : [], total: persisted ? 1 : 0 }));
   api.persist.mockImplementation(async (statements: OfxStatement[]) => {
     expect(statements).toHaveLength(3);
     expect(statements).toMatchObject([
@@ -115,7 +124,7 @@ it("associa várias contas no primeiro lote, reconhece o vínculo após recarreg
       fileOf("mesma-conta.ofx", fixture(entry("00003"), "000001234-0")),
     ] } });
   }
-  const first = render(<BankStatement />);
+  const first = render(<BankStatement {...statementProps} />);
   selectFiles();
   const dialog = await screen.findByRole("dialog");
   for (const [groupLabel, names, code] of [
@@ -133,11 +142,12 @@ it("associa várias contas no primeiro lote, reconhece o vínculo após recarreg
   fireEvent.click(within(dialog).getByRole("button", { name: "Registrar importação" }));
   await screen.findByText("Tarifa sintética");
   expect(screen.getByText("01/12/2026")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Conciliar" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Marcar fora de grãos" }));
-  await screen.findByText("Fora de grãos", { selector: "div" });
+  await screen.findByText("Fora de grãos", { selector: "div.inline-flex" });
   first.unmount();
 
-  const reload = render(<BankStatement />);
+  const reload = render(<BankStatement {...statementProps} />);
   await screen.findByText("Tarifa sintética");
   selectFiles();
   const submit = await screen.findByRole("button", { name: "Registrar importação" });
@@ -149,11 +159,47 @@ it("associa várias contas no primeiro lote, reconhece o vínculo após recarreg
   reload.unmount();
 
   identityChanged = true;
-  render(<BankStatement />);
+  render(<BankStatement {...statementProps} />);
   await screen.findByText(/Vínculos de contas para revisão/);
   selectFiles();
   const blocked = await screen.findByRole("dialog");
   expect(await within(blocked).findByText(/cooperativa passou a ter código/)).toBeVisible();
   expect(within(blocked).getByRole("button", { name: "Registrar importação" })).toBeDisabled();
   expect(within(blocked).queryByRole("button", { name: /Cooperativa para a conta/ })).not.toBeInTheDocument();
+});
+
+it("abre a conciliação com o saldo parcial e exige escolha explícita para vincular uma baixa manual", async () => {
+  const onStart = vi.fn();
+  const onAssociate = vi.fn().mockResolvedValue(undefined);
+  const manual = { ...demoHistory[0], allocations: demoHistory[0].allocations.map((item) => ({
+    ...item, receivedOn: undefined, contract: { ...item.contract, companyCode: "71" },
+  })) };
+  const credit: BankEntry = {
+    id: "credito-parcial", company: "Cooperativa Teste", scope: "code:71", account: "•••• 2340", postedOn: "2026-12-01",
+    memo: "Crédito sintético", reference: "000901", fitid: "00002", cents: 400000, usedCents: 100000, availableCents: 300000,
+    status: "partial", associationReview: null, review: null, nonGrain: false,
+    startOn: "2026-12-01", endOn: "2026-12-05", importedAt: "2026-12-07T12:00:00Z",
+  };
+  const linked = { ...manual, id: "vinculada", bankLink: { entryId: credit.id, bank: credit, origin: "ofx" as const,
+    linkedAt: "2026-12-07T12:00:00Z" } };
+  const other = { ...manual, id: "outra-coop", allocations: demoHistory[0].allocations.map((item) => ({
+    ...item, contract: { ...item.contract, companyCode: "72" },
+  })) };
+  api.context.mockResolvedValue({ accounts: [] });
+  api.list.mockResolvedValue({ rows: [credit, { ...credit, id: "conflito", status: "review", review: "conflict" }], total: 2 });
+  render(<BankStatement {...statementProps} history={[manual, linked, other]} onStart={onStart} onAssociate={onAssociate} />);
+  const action = await screen.findByRole("button", { name: "Conciliar" });
+  fireEvent.click(action);
+  expect(onStart).toHaveBeenCalledWith(credit);
+  fireEvent.click(screen.getAllByRole("button", { name: "Detalhes do lançamento" })[0]);
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByRole("list", { name: "Conciliações vinculadas" })).toHaveTextContent("Extrato OFX");
+  const chooser = within(dialog).getByLabelText("Vincular conciliação manual existente");
+  expect(within(chooser).getAllByRole("option")).toHaveLength(2);
+  const submit = within(dialog).getByRole("button", { name: "Vincular ao crédito" });
+  expect(submit).toBeDisabled();
+  fireEvent.change(chooser, { target: { value: manual.id } });
+  expect(within(dialog).getByText(/parcelas sem data/)).toBeVisible();
+  fireEvent.click(submit);
+  await waitFor(() => expect(onAssociate).toHaveBeenCalledWith(credit, manual));
 });

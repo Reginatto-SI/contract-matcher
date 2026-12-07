@@ -210,3 +210,24 @@ it("recarrega a referência oficial e o motivo da pendência com a chave finance
     { contrato: "100", empresa: "Cooperativa 1", pendencia: { arquivo: "A.xlsx", motivo: expect.stringContaining("Trading") } },
   ]);
 });
+
+it("carrega o vínculo bancário e mantém as parcelas antigas sem inventar data de recebimento", async () => {
+  const snapshot = {
+    company: "Cooperativa Sintética", scope: "code:71", account: "•••• 4201",
+    postedOn: "2026-12-02", memo: "Crédito sintético", reference: "000172", fitid: "000018", cents: 100,
+  };
+  const complete = vi.fn().mockResolvedValue({ data: [{
+    ...history[0], reversed_at: "2026-12-08T12:00:00Z", grl019_ofx_vinculos: {
+      entry_id: "credito-sintetico", origin: "manual", bank_snapshot: snapshot, linked_at: "2026-12-07T12:00:00Z",
+    },
+  }, { ...history[1], grl019_ofx_vinculos: null }], error: null, count: 2 });
+  const query = { order: () => query, range: complete };
+  const select = vi.fn(() => query);
+  from.mockReturnValue({ select });
+  const [linked, manual] = await loadHistory();
+  expect(select).toHaveBeenCalledWith(expect.stringContaining("grl019_ofx_vinculos("), { count: "exact" });
+  expect(linked.bankLink).toMatchObject({ entryId: "credito-sintetico", origin: "manual", bank: snapshot });
+  expect(linked.reversedAt).toBe("2026-12-08T12:00:00Z");
+  expect(linked.allocations[0]).not.toHaveProperty("receivedOn");
+  expect(manual.bankLink).toBeUndefined();
+});

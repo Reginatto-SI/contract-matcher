@@ -49,7 +49,7 @@ it("grava e lê uma única conciliação confirmada, com valores numéricos e id
   const xml = (name: string) => new TextDecoder().decode(zip.find(archive, name).content);
   expect(new Set(archive.FullPaths).size).toBe(archive.FullPaths.length);
   expect(xml("/xl/worksheets/sheet2.xml")).toContain('<pane ySplit="5" topLeftCell="A6"');
-  expect(xml("/xl/worksheets/sheet2.xml")).toContain('<autoFilter ref="A5:Z7"/>');
+  expect(xml("/xl/worksheets/sheet2.xml")).toContain('<autoFilter ref="A5:AF7"/>');
   expect(xml("/xl/styles.xml")).toContain('fgColor rgb="FFDCE8F4"');
 });
 
@@ -260,4 +260,27 @@ it("permite reexportar individualmente e em lote, com seleção e total apenas d
   rerender(<SessionHistory history={demoHistory} onUndo={onUndo} onExport={onExport} disabled />);
   expect(dialog.getByRole("button", { name: "Exportar seleção" })).toBeDisabled();
   expect(dialog.getAllByRole("button", { name: "Exportar Excel" })[0]).toBeDisabled();
+});
+
+it("exporta cada baixa vinculada uma vez no extrato e mantém o vínculo em todas as parcelas após recarga", () => {
+  const bank = {
+    company: "Cooperativa Sintética", scope: "code:71", account: "•••• 3201", postedOn: "2026-12-02",
+    memo: "Recebimento sintético", reference: "000917", fitid: "000002", cents: 500000,
+  };
+  const bankLink = { entryId: "credito-sintetico", origin: "ofx" as const, bank, linkedAt: "2026-12-05T12:00:00Z" };
+  const first = { ...demoHistory[0], bankLink };
+  const second = { ...first, id: "manual-vinculada", bankLink: { ...bankLink, origin: "manual" as const } };
+  const reversed = { ...first, id: "estornada-vinculada", reversedAt: "2026-12-06T12:00:00Z" };
+  const { book } = openWorkbook(JSON.parse(JSON.stringify([first, second, reversed])), [first.id, second.id]);
+  const detail = book.Sheets["Detalhamento dos contratos"];
+  expect([detail.AA6.v, detail.AA7.v, detail.AA8.v, detail.AA9.v]).toEqual(["Extrato OFX", "Extrato OFX", "Manual", "Manual"]);
+  expect(detail.AD6).toMatchObject({ t: "s", v: "000002" });
+  expect(detail.AE7.v).toBe(first.id);
+  const bankSheet = book.Sheets["Extrato bancário conciliado"];
+  expect(bankSheet.B6.v).toBe("•••• 3201");
+  expect(bankSheet.E6).toMatchObject({ t: "s", v: "000917" });
+  expect(bankSheet.G6.v).toBe(5000);
+  expect(bankSheet.G7).toBeUndefined();
+  expect(bankSheet.I6.v).toBe(2487.66);
+  expect(bankSheet.H9.v).toBe(2512.34);
 });

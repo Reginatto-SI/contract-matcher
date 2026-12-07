@@ -1,24 +1,29 @@
 import { useEffect, useState } from "react";
-import { ArrowDownUp, ChevronLeft, ChevronRight, Columns3 } from "lucide-react";
+import { ArrowDownUp, ChevronLeft, ChevronRight, Columns3, Link2, ListChecks, Tags } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { associationReviewMessages, bankContext, bankError, classifyBankEntry, listBankEntries, type BankAccount, type BankEntry } from "@/lib/grl019/ofx-store";
+import { associationReviewMessages, bankCompanyLabel, bankContext, bankError, bankSituations, canUseBankCredit, classifyBankEntry, listBankEntries, type BankAccount, type BankEntry } from "@/lib/grl019/ofx-store";
+import { cloudErrorMessage } from "@/lib/grl019/history-store";
+import { reconciliationOrigin, snapshotCompanyScope, type Reconciliation } from "@/lib/grl019/session";
 import { displayCivil } from "@/lib/grl019/volume";
 import { formatCents } from "@/lib/grl019/money";
 import { OfxImportDialog } from "./OfxImportDialog";
 
 const columns = [
   { id: "date", label: "Data", render: (row: BankEntry) => displayCivil(row.postedOn) },
-  { id: "company", label: "Cooperativa", render: (row: BankEntry) => row.company },
+  { id: "company", label: "Cooperativa", render: bankCompanyLabel },
   { id: "account", label: "Conta Sicredi", render: (row: BankEntry) => row.account },
   { id: "description", label: "Descrição", render: (row: BankEntry) => row.memo },
   { id: "reference", label: "Referência", render: (row: BankEntry) => row.reference ?? "—" },
-  { id: "amount", label: "Valor", render: (row: BankEntry) => formatCents(row.cents) },
+  { id: "amount", label: "Valor original", render: (row: BankEntry) => formatCents(row.cents) },
+  { id: "used", label: "Conciliado", render: (row: BankEntry) => row.cents > 0 ? formatCents(row.usedCents) : "—" },
+  { id: "available", label: "Saldo disponível", render: (row: BankEntry) => row.cents > 0 ? formatCents(row.availableCents) : "—" },
   { id: "fitid", label: "FITID", render: (row: BankEntry) => row.fitid },
   { id: "nature", label: "Natureza", render: (row: BankEntry) => row.cents > 0 ? "Crédito" : "Débito" },
 ] as const;
@@ -31,17 +36,23 @@ const importTime = new Intl.DateTimeFormat("pt-BR", {
   timeZone: "America/Cuiaba", dateStyle: "short", timeStyle: "short",
 });
 
-function bankStatus(row: BankEntry) {
-  if (row.review === "conflict") return "FITID em conflito";
-  if (row.review === "unstable") return "Revisar FITID";
-  if (row.nonGrain) return "Fora de grãos";
-  return row.cents > 0 ? "Crédito a analisar" : "Débito";
+interface Props {
+  active: boolean;
+  history: Reconciliation[];
+  revision: string | null;
+  historyReady: boolean;
+  busy: boolean;
+  canStart: boolean;
+  onStart: (credit: BankEntry) => void;
+  onAssociate: (credit: BankEntry, payment: Reconciliation) => Promise<void>;
+  onReload: () => Promise<void>;
 }
 
-export function BankStatement() {
+export function BankStatement({ active, history, revision, historyReady, busy, canStart, onStart, onAssociate, onReload }: Props) {
   const [filters, setFilters] = useState(initial);
   const [accounts, setAccounts] = useState<BankAccount[]>([]);
   const [listing, setListing] = useState<{ rows: BankEntry[]; total: number }>();
+  const [details, setDetails] = useState<BankEntry | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [pending, setPending] = useState("");
   const [listError, setListError] = useState("");
@@ -56,13 +67,15 @@ export function BankStatement() {
   });
 
   useEffect(() => {
+    if (!active) return;
     let mounted = true;
     bankContext().then((value) => { if (mounted) setAccounts(value.accounts); })
       .catch((error) => { if (mounted) setActionError(bankError(error)); });
     return () => { mounted = false; };
-  }, [refresh]);
+  }, [active, refresh, revision]);
 
   useEffect(() => {
+    if (!active) return;
     let mounted = true;
     setLoading(true);
     setListError("");
@@ -72,12 +85,17 @@ export function BankStatement() {
       return;
     }
     const timer = window.setTimeout(() => {
-      listBankEntries(filters).then((value) => { if (mounted) setListing(value); })
+      listBankEntries(filters).then((value) => {
+        if (!mounted) return;
+        setListing(value);
+        const last = Math.max(0, Math.ceil(value.total / 30) - 1);
+        if (filters.page > last) setFilters((current) => ({ ...current, page: last }));
+      })
         .catch((error) => { if (mounted) { setListing(undefined); setListError(bankError(error)); } })
         .finally(() => { if (mounted) setLoading(false); });
     }, 180);
     return () => { mounted = false; window.clearTimeout(timer); };
-  }, [filters, refresh]);
+  }, [active, filters, refresh, revision]);
 
   const companies = [...new Map(accounts.map(({ scope, company }) => [scope, company]))];
   const accountsForReview = accounts.filter((account) => account.associationReview);
@@ -126,12 +144,12 @@ export function BankStatement() {
           <Input id="bank-query" maxLength={120} value={filters.query} onChange={(event) => change({ query: event.target.value })} /></div>
         <div className="min-w-0 space-y-1"><Label htmlFor="bank-company">Cooperativa</Label>
           <select id="bank-company" className={selectClass} value={filters.scope} onChange={(event) => change({ scope: event.target.value, accountId: "" })}>
-            <option value="">Todas</option>{companies.map(([scope, company]) => <option key={scope} value={scope}>{company}{scope.startsWith("code:") ? ` · ${scope.slice(5)}` : " · vínculo por nome"}</option>)}
+            <option value="">Todas</option>{companies.map(([scope, company]) => <option key={scope} value={scope}>{bankCompanyLabel({ company, scope })}</option>)}
           </select></div>
         <div className="min-w-0 space-y-1"><Label htmlFor="bank-account">Conta bancária</Label>
           <select id="bank-account" className={selectClass} value={filters.accountId} onChange={(event) => change({ accountId: event.target.value })}>
             <option value="">Todas</option>{filteredAccounts.map(({ id, masked, company, scope, associationReview }) => <option key={id} value={id}>
-              {masked} · {company}{scope.startsWith("code:") ? ` · ${scope.slice(5)}` : " · vínculo por nome"}
+              {masked} · {bankCompanyLabel({ company, scope })}
               {associationReview ? " · revisar vínculo" : ""}</option>)}
           </select></div>
         <div className="min-w-0 space-y-1"><Label htmlFor="bank-from">De</Label>
@@ -144,8 +162,8 @@ export function BankStatement() {
           </select></div>
         <div className="min-w-0 space-y-1"><Label htmlFor="bank-situation">Situação</Label>
           <select id="bank-situation" className={selectClass} value={filters.situation} onChange={(event) => change({ situation: event.target.value })}>
-            <option value="">Todas</option><option value="candidate">Crédito a analisar</option>
-            <option value="review">Revisão</option><option value="nonGrain">Fora de grãos</option>
+            <option value="">Todas</option>{Object.entries(bankSituations).map(([value, label]) =>
+              <option key={value} value={value}>{label}</option>)}
           </select></div>
       </div>
       {accountsForReview.length > 0 && <details className="border-b px-3 py-2 text-sm">
@@ -156,6 +174,10 @@ export function BankStatement() {
           </li>)}
         </ul>
       </details>}
+      {!historyReady && !busy && <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm">
+        <span>Carregue o histórico para conciliar ou consultar os vínculos.</span>
+        <Button size="sm" variant="outline" onClick={() => void onReload()}>Atualizar dados salvos</Button>
+      </div>}
       {notice && <p role="status" className="px-3 py-2 text-sm">{notice}</p>}
       {(listError || actionError) && <p role="alert" className="px-3 py-2 text-sm text-destructive">{listError || actionError}</p>}
       <div className="overflow-x-auto" aria-busy={loading}>
@@ -167,18 +189,31 @@ export function BankStatement() {
                 sort: id, direction: filters.sort === id && filters.direction === "asc" ? "desc" : "asc",
               })}>{label}<ArrowDownUp aria-hidden="true" /></Button>
             </TableHead>
-          ))}<TableHead scope="col">Situação</TableHead><TableHead scope="col"><span className="sr-only">Classificação</span></TableHead></TableRow></TableHeader>
+          ))}<TableHead scope="col">Situação</TableHead><TableHead scope="col"><span className="sr-only">Ações</span></TableHead></TableRow></TableHeader>
           <TableBody>{(listError ? [] : listing?.rows ?? []).map((row) => (
             <TableRow key={row.id}>{visibleColumns.map(({ id, render }) => (
-              <TableCell key={id} className={id === "description" ? "min-w-44 max-w-md break-words" : "whitespace-nowrap"}>{render(row)}</TableCell>
-            ))}<TableCell><Badge variant="outline">{bankStatus(row)}</Badge>
-              {row.review && <p className="mt-1 text-xs text-muted-foreground">
-                {displayCivil(row.startOn)} a {displayCivil(row.endOn)} · {importTime.format(new Date(row.importedAt))}
-              </p>}
-              {row.review && row.nonGrain && <span className="ml-1 text-xs">Fora de grãos</span>}</TableCell>
-              <TableCell><Button variant="ghost" size="sm" disabled={!!pending || loading} onClick={() => void classify(row)}>
-                {row.nonGrain ? "Desfazer classificação" : "Marcar fora de grãos"}
-              </Button></TableCell>
+              <TableCell key={id} className={id === "description" ? "min-w-36 max-w-56 truncate py-1.5" : "whitespace-nowrap py-1.5"}
+                title={id === "description" ? row.memo : undefined}>{render(row)}</TableCell>
+            ))}<TableCell className="py-1.5">
+              <Badge variant={row.status === "review" ? "destructive" : "outline"} className="whitespace-nowrap">
+                {bankSituations[row.status]}
+              </Badge>
+            </TableCell>
+              <TableCell className="py-1.5"><div className="flex items-center">
+                {canUseBankCredit(row) && <Button variant="ghost" size="icon" className="size-8" aria-label="Conciliar"
+                  title={!canStart ? "Confira o cadastro ou limpe a seleção de contratos antes de conciliar." : "Conciliar"}
+                  disabled={busy || !!pending || loading || !historyReady || !canStart} onClick={() => onStart(row)}>
+                  <Link2 aria-hidden="true" />
+                </Button>}
+                <Button variant="ghost" size="icon" className="size-8" aria-label="Detalhes do lançamento" title="Detalhes do lançamento"
+                  onClick={() => setDetails(row)}><ListChecks aria-hidden="true" /></Button>
+                {(!row.usedCents || row.nonGrain) && <Button variant="ghost" size="icon" className="size-8"
+                  aria-label={row.nonGrain ? "Desfazer classificação" : "Marcar fora de grãos"}
+                  title={row.nonGrain ? "Desfazer classificação" : "Marcar fora de grãos"}
+                  disabled={busy || !!pending || loading} onClick={() => void classify(row)}>
+                  <Tags aria-hidden="true" />
+                </Button>}
+              </div></TableCell>
             </TableRow>
           ))}</TableBody>
         </table>
@@ -193,6 +228,91 @@ export function BankStatement() {
         <Button size="icon" variant="outline" aria-label="Próxima página" disabled={loading || filters.page >= pages - 1}
           onClick={() => change({ page: filters.page + 1 })}><ChevronRight aria-hidden="true" /></Button>
       </nav>}
+      {details && active && <BankEntryDetails key={details.id} row={details} history={history} ready={historyReady}
+        busy={busy || !!pending || loading} onClose={() => setDetails(null)}
+        onAssociate={async (payment) => {
+          await onAssociate(details, payment);
+          setDetails(null);
+          setNotice("Conciliação manual vinculada ao crédito.");
+          setRefresh((n) => n + 1);
+        }} />}
     </Card>
+  );
+}
+
+function BankEntryDetails({ row, history, ready, busy, onClose, onAssociate }: {
+  row: BankEntry;
+  history: Reconciliation[];
+  ready: boolean;
+  busy: boolean;
+  onClose: () => void;
+  onAssociate: (payment: Reconciliation) => Promise<void>;
+}) {
+  const [chosen, setChosen] = useState("");
+  const [error, setError] = useState("");
+  const [linking, setLinking] = useState(false);
+  const linked = history.filter(({ bankLink }) => bankLink?.entryId === row.id);
+  const choices = ready && canUseBankCredit(row) ? history.filter((payment) => !payment.reversedAt && !payment.bankLink
+    && payment.receivedCents <= row.availableCents && payment.allocations.every(({ contract, receivedOn }) =>
+      snapshotCompanyScope(contract) === row.scope && (!receivedOn || receivedOn === row.postedOn))).reverse() : [];
+  const payment = choices.find(({ id }) => id === chosen);
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !linking) onClose(); }}>
+      <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] max-w-xl overflow-y-auto rounded-xl">
+        <DialogHeader>
+          <DialogTitle>Detalhes do lançamento</DialogTitle>
+          <DialogDescription>{bankCompanyLabel(row)} · {row.account} · {displayCivil(row.postedOn)} · {bankSituations[row.status]}</DialogDescription>
+        </DialogHeader>
+        <div className="space-y-1 break-words text-sm">
+          <p>{row.memo}</p>
+          <p>FITID {row.fitid}{row.reference && ` · Ref. ${row.reference}`}</p>
+          <p>{formatCents(row.cents)} originalmente{row.cents > 0 && ` · ${formatCents(row.usedCents)} conciliados · ${formatCents(row.availableCents)} disponíveis`}</p>
+          {row.review && <p>{row.review === "conflict" ? "FITID em conflito" : "Revisar FITID"} · {displayCivil(row.startOn)} a {displayCivil(row.endOn)}
+            {" · "}{importTime.format(new Date(row.importedAt))}</p>}
+          {row.associationReview && <p>{associationReviewMessages[row.associationReview]}</p>}
+          {row.status === "review" && row.nonGrain && <p>Classificado fora de grãos.</p>}
+        </div>
+        {ready && (linked.length ? <ul aria-label="Conciliações vinculadas" className="divide-y border-y text-sm">
+          {linked.map((item) => <li key={item.id} className="py-2">
+            <p>{reconciliationOrigin(item)} · {formatCents(item.receivedCents)} · {importTime.format(new Date(item.confirmedAt))}
+              {item.reversedAt && ` · Estornada em ${importTime.format(new Date(item.reversedAt))}`}</p>
+            <p className="text-xs text-muted-foreground">
+              {item.allocations.map(({ contract }) =>
+                `${contract.trading ?? "Trading indisponível"} · MX ${contract.contract}${contract.clientContract ? ` · Cliente ${contract.clientContract}` : ""}`).join(" / ")}
+            </p>
+          </li>)}
+        </ul> : <p className="text-sm text-muted-foreground">Nenhuma conciliação vinculada.</p>)}
+        {!ready && <p className="text-sm text-muted-foreground">Histórico indisponível. Atualize os dados salvos.</p>}
+        {choices.length > 0 && <div className="space-y-2 border-t pt-3">
+          <Label htmlFor="bank-manual">Vincular conciliação manual existente</Label>
+          <select id="bank-manual" className={selectClass} value={chosen} disabled={busy || linking}
+            onChange={(event) => { setChosen(event.target.value); setError(""); }}>
+            <option value="">Selecione uma conciliação</option>
+            {choices.map((item) => <option key={item.id} value={item.id}>
+              {formatCents(item.receivedCents)} · {importTime.format(new Date(item.confirmedAt))} · MX {item.allocations.map(({ contract }) => contract.contract).join(", ")}
+            </option>)}
+          </select>
+          {payment && <div className="space-y-1 text-xs text-muted-foreground">
+            <p>{payment.allocations.some(({ receivedOn }) => !receivedOn) && "O histórico tem parcelas sem data de recebimento. "}
+              Confira o comprovante e os contratos antes de vincular. Os saldos contratuais permanecem os mesmos.</p>
+            <ul className="max-h-24 overflow-y-auto">
+              {payment.allocations.map(({ contract, brlCents, receivedOn }) => <li key={contract.key}>
+                MX {contract.contract}{contract.clientContract && ` · Cliente ${contract.clientContract}`} · {contract.trading}
+                {" · "}{formatCents(brlCents)} · {receivedOn ? displayCivil(receivedOn) : "Sem data"}
+              </li>)}
+            </ul>
+          </div>}
+          <Button size="sm" disabled={!payment || busy || linking} onClick={async () => {
+            if (!payment || linking) return;
+            setError("");
+            setLinking(true);
+            try { await onAssociate(payment); }
+            catch (cause) { setError(cloudErrorMessage(cause)); }
+            finally { setLinking(false); }
+          }}>Vincular ao crédito</Button>
+        </div>}
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      </DialogContent>
+    </Dialog>
   );
 }

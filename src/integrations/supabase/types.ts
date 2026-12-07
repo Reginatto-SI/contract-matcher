@@ -208,6 +208,27 @@ export type Database = {
         }
         Relationships: []
       }
+      grl019_ofx_vinculos: {
+        Row: { reconciliation_id: string; entry_id: string; origin: string; bank_snapshot: Json; linked_at: string }
+        Insert: { reconciliation_id: string; entry_id: string; origin: string; bank_snapshot: Json; linked_at?: string }
+        Update: { reconciliation_id?: string; entry_id?: string; origin?: string; bank_snapshot?: Json; linked_at?: string }
+        Relationships: [
+          {
+            foreignKeyName: "grl019_ofx_vinculos_reconciliation_id_grl019_conciliacoes_id_fk"
+            columns: ["reconciliation_id"]
+            isOneToOne: true
+            referencedRelation: "grl019_conciliacoes"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "grl019_ofx_vinculos_entry_id_grl019_ofx_lancamentos_id_fk"
+            columns: ["entry_id"]
+            isOneToOne: false
+            referencedRelation: "grl019_ofx_lancamentos"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       grl019_ofx_importacoes: {
         Row: {
           account_id: string
@@ -411,6 +432,7 @@ export type Database = {
               p_id: string
               p_import_id: string
               p_received_cents: number
+              p_bank_entry?: string
               p_received_on: string
               p_revision: string
             }
@@ -433,6 +455,7 @@ export type Database = {
       grl019_is_team: { Args: Record<PropertyKey, never>; Returns: boolean }
       grl019_ofx_context: { Args: { p_accounts: Json }; Returns: Json }
       grl019_ofx_import: { Args: { p_statements: Json }; Returns: Json }
+      grl019_ofx_link_manual: { Args: { p_entry_id: string; p_payment_id: string; p_revision: string }; Returns: Json }
       grl019_ofx_list: { Args: { p_filter: Json }; Returns: Json }
       grl019_ofx_classify: { Args: { p_id: string; p_non_grain: boolean }; Returns: undefined }
       grl019_registrar_importacao:

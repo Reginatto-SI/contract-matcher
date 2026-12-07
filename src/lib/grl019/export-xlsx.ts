@@ -3,7 +3,7 @@ import * as XLSX from "xlsx";
 import type { StoredImport } from "./history-store";
 import { PTAX_SCALE } from "./money";
 import type { Grl019Contrato } from "./parse";
-import type { Allocation, ContractSnapshot, Reconciliation } from "./session";
+import { reconciliationOrigin, type Allocation, type ContractSnapshot, type Reconciliation } from "./session";
 import { writeStyledWorkbook } from "./workbook-style";
 
 const brl = "[$R$-416] #,##0.00";
@@ -140,7 +140,8 @@ function excelVolume(volume: Parameters<typeof volumeNumber>[0], unit: "t" | "sc
   return value === null ? "Indisponível" : { t: "n", v: value, z: "0.000" };
 }
 
-function allocationRow(item: Allocation, farmer: string, confirmedAt: string): Cell[] {
+function allocationRow(item: Allocation, farmer: string, payment: Reconciliation): Cell[] {
+  const { confirmedAt, bankLink } = payment;
   const contract = item.contract;
   if (!contract.key || !contract.contract || (contract.currency !== "BRL" && contract.currency !== "USD")) {
     throw new Error("O histórico contém um contrato inválido.");
@@ -162,7 +163,8 @@ function allocationRow(item: Allocation, farmer: string, confirmedAt: string): C
     excelVolume(item.volume?.kg, "sc"), excelVolume(recordedBalance(item.volume), "sc"),
     item.financialBalanceUnits === undefined ? "Indisponível"
       : fixed(item.financialBalanceUnits === 0 ? 0n : integer(item.financialBalanceUnits), isUsd ? PTAX_SCALE : 100, isUsd ? usdExact : brl),
-    volumeNote(item.volume),
+    volumeNote(item.volume), reconciliationOrigin(payment), bankLink?.bank.account ?? null,
+    bankLink?.bank.reference ?? null, bankLink?.bank.fitid ?? null, payment.id, contract.companyCode || null,
   ];
 }
 
@@ -190,6 +192,15 @@ export function buildGrl019Excel(history: readonly Reconciliation[], selection: 
   if (!ids.size) throw new Error("Selecione pelo menos uma conciliação confirmada.");
   const scopes = new Map<string, Scope>();
   const detail: Cell[][] = [];
+  const bankRows: Cell[][] = [];
+  let linkedTotal = 0n;
+  const shownCredits = new Set<string>();
+  const activeByCredit = new Map<string, bigint>();
+  for (const payment of history) {
+    if (payment.reversedAt || !payment.bankLink) continue;
+    const { entryId } = payment.bankLink;
+    activeByCredit.set(entryId, (activeByCredit.get(entryId) ?? 0n) + integer(payment.receivedCents));
+  }
   const total: Totals = { cents: 0n, contracts: new Set<string>() };
   const lookUpName = reportNameLookup(currentImport);
   let detailHasReportNames = false;
@@ -207,13 +218,27 @@ export function buildGrl019Excel(history: readonly Reconciliation[], selection: 
       const identity = farmerIdentity(item.contract);
       const reportName = lookUpName(item.contract, identity);
       detailHasReportNames ||= !!reportName;
-      detail.push(allocationRow(item, identity.name || (reportName ? `${reportName} *` : identity.fallback), payment.confirmedAt));
+      detail.push(allocationRow(item, identity.name || (reportName ? `${reportName} *` : identity.fallback), payment));
       const cents = integer(item.brlCents);
       received += cents;
       add(total, item.contract.key, cents);
       addToSummary(scopes, item.contract, cents, identity, reportName);
     }
     if (received !== integer(payment.receivedCents)) throw new Error("Os valores das parcelas divergem do total confirmado.");
+    if (payment.bankLink) {
+      const { bank, entryId, linkedAt } = payment.bankLink;
+      const first = !shownCredits.has(entryId);
+      const original = integer(bank.cents);
+      const remaining = original - (activeByCredit.get(entryId) ?? 0n);
+      if (remaining < 0n) throw new Error("O histórico contém um saldo bancário inconsistente.");
+      bankRows.push([bank.company, bank.account, displayCivil(bank.postedOn), bank.memo, bank.reference, bank.fitid,
+        first ? fixed(original, 100, brl) : null, fixed(received, 100, brl), first ? fixed(remaining, 100, brl) : null,
+        reconciliationOrigin(payment), { t: "n", v: localClock(new Date(payment.confirmedAt)).serial, z: dateFormat },
+        { t: "n", v: localClock(new Date(linkedAt)).serial, z: dateFormat }, payment.id,
+        bank.scope.startsWith("code:") ? bank.scope.slice(5) : null]);
+      shownCredits.add(entryId);
+      linkedTotal += received;
+    }
   }
   if (ids.size) throw new Error("Uma conciliação selecionada não está no histórico vigente.");
 
@@ -241,17 +266,29 @@ export function buildGrl019Excel(history: readonly Reconciliation[], selection: 
       "Bruto conciliado (R$)", "Situação da conciliação", "Contrato cliente", "Produto", "Preço por saca (moeda contratual)",
       "Data do contrato", "Vencimento", "Pagamento no ERP", "Recebimento bancário", "Conciliação (Cuiabá)",
       "Volume contratado (t)", "Volume da parcela (t)", "Saldo volumétrico na confirmação (t)",
-      "Volume da parcela (sc)", "Saldo volumétrico na confirmação (sc)", "Saldo financeiro na confirmação (moeda contratual)", "Condição volumétrica"],
+      "Volume da parcela (sc)", "Saldo volumétrico na confirmação (sc)", "Saldo financeiro na confirmação (moeda contratual)", "Condição volumétrica",
+      "Origem", "Conta Sicredi", "Referência bancária", "FITID", "ID da conciliação", "Código da cooperativa"],
     detail, [["Total geral", null, null, null, null, null, null, null, null, grandTotal]],
-    [31, 31, 28, 19, 21, 12, 33, 19, 36, 26, 26, 22, 23, 33, 18, 17, 21, 23, 24, 23, 23, 38, 23, 38, 51, 55], detailHasReportNames);
+    [31, 31, 28, 19, 21, 12, 33, 19, 36, 26, 26, 22, 23, 33, 18, 17, 21, 23, 24, 23, 23, 38, 23, 38, 51, 55, 18, 19, 25, 24, 39, 24], detailHasReportNames);
 
   const book = XLSX.utils.book_new();
   book.Props = { Title: "GRL019 — Conciliações", CreatedDate: date };
   XLSX.utils.book_append_sheet(book, farmers.ws, "Resumo por agricultor");
   XLSX.utils.book_append_sheet(book, contracts.ws, "Detalhamento dos contratos");
+  const layouts = [farmers.layout, contracts.layout];
+  if (bankRows.length) {
+    const statement = sheet("GRL019 — Extrato bancário conciliado", generated.serial,
+      ["Cooperativa", "Conta Sicredi", "Data do crédito", "Descrição bancária", "Referência bancária", "FITID",
+        "Valor original (R$)", "Valor vinculado (R$)", "Saldo no histórico vigente (R$)", "Origem",
+        "Conciliação (Cuiabá)", "Vínculo (Cuiabá)", "ID da conciliação", "Código da cooperativa"],
+      bankRows, [["Total vinculado na seleção", null, null, null, null, null, null, fixed(linkedTotal, 100, brl)]],
+      [31, 19, 20, 43, 25, 25, 24, 23, 33, 18, 24, 24, 39, 24], false);
+    XLSX.utils.book_append_sheet(book, statement.ws, "Extrato bancário conciliado");
+    layouts.push(statement.layout);
+  }
   return {
     filename: `GRL019-conciliacoes-${generated.day}.xlsx`,
-    bytes: writeStyledWorkbook(book, [farmers.layout, contracts.layout]),
+    bytes: writeStyledWorkbook(book, layouts),
   };
 }
 
