@@ -4,6 +4,8 @@
 **Escopo:** documentação de requisitos, não autorização para implementação.
 **Dependências:** módulo independente do GRL053. Preservar PRD-01 a PRD-05 e regras homologadas existentes.
 
+**Atualização de requisitos — 07/12/2026:** a seção 13 consolida a evolução planejada (Fases 06–09). Suas decisões substituem, exclusivamente no GRL019 e conforme cada fase seja implementada e homologada, as restrições históricas de um único relatório ativo, ausência de controle volumétrico, ausência de data bancária e não importação de extratos. As seções anteriores documentam a versão existente e seu histórico; as regras financeiras e de segurança não alteradas continuam válidas.
+
 ## 1. Contexto e objetivo
 
 A trading/armazém paga à cooperativa pela comercialização de grãos. A cooperativa identifica os agricultores e contratos correspondentes e encaminha a apuração ao financeiro para repasse. Hoje o responsável recebe uma foto do extrato pelo WhatsApp, extrai o GRL019 (relatório geral de contratos) do Maxicon, edita/resume o Excel, confere e envia o resultado junto com a mesma foto ao financeiro.
@@ -266,3 +268,79 @@ A proposta aguarda homologação do financeiro, incluindo os campos de identific
 - As opções derivam do relatório em memória. Listas extensas renderizam 50 opções por página e a seleção em lote considera toda a pesquisa. A pesquisa global prepara o texto de cada contrato quando necessário e o reutiliza durante a mesma importação.
 
 A verificação local usou Chromium e um GRL019 sintético de 50 mil registros com 58 colunas. A abertura do seletor, a busca, a seleção em lote e a pesquisa global usaram os dados em memória. As capturas abaixo usam uma amostra fictícia menor para legibilidade. O rodapé do modal também foi conferido à altura de 480 px. [Desktop 1366×768](../evidencias/grl019-fase05/desktop-1366.png) · [Modal 1920×1080](../evidencias/grl019-fase05/desktop-1920-filtros.png) · [Móvel 390×844](../evidencias/grl019-fase05/mobile-390.png) · [Modal no móvel](../evidencias/grl019-fase05/mobile-390-filtros.png)
+
+
+## 13. Evolução homologada em requisitos — 07/12/2026 (Fases 06–09)
+
+**Situação:** regras de negócio e direção de produto confirmadas; implementação futura, incremental. Não representa funcionalidade entregue, migration aplicada ou autorização de publicação. Os pontos explicitamente pendentes de homologação técnica devem ser validados com dados sintéticos e amostras autorizadas. O GRL053 permanece independente e inalterado.
+
+### 13.1. Objetivo e UX
+
+Evoluir a conferência assistida de recebimentos de contratos de grãos para controlar, em conjunto, valores, quantidades e datas, com posterior conciliação manual assistida por extrato OFX. O módulo não executa pagamentos, não efetua lançamentos no Maxicon e não se transforma em ERP. A decisão de vincular recebimentos permanece humana; sugestões são determinísticas.
+
+Priorizar simplicidade operacional e o mínimo de elementos visíveis. Reutilizar tabela, pesquisa global, gerenciador de colunas, filtros, drawer, histórico, distribuição e exportação atuais. Ajustes visuais pontuais são permitidos se melhorarem a leitura; não impor redesign, novos KPIs ou botões redundantes. Cooperativa deve estar visível por padrão e acessível em filtro pesquisável; Contrato cliente também deve estar disponível e em posição útil na tabela padrão. Preservar preferências existentes (introduzir novos campos e defaults de forma compatível, sem restaurar preferências de forma indiscriminada); permitir ocultar/reordenar. Dados adicionais podem ficar no drawer e no gerenciador. O fluxo diário não exige wizard; avaliar wizard, modal amplo ou área de trabalho integrada somente para OFX se simplificar a operação. Manter desktop-first, responsividade, acessibilidade, paginação/ordenação do conjunto completo e KPIs coerentes com filtros.
+
+### 13.2. Fase 06 — Layout atualizado e múltiplas cooperativas
+
+No Maxicon, GRL019 analítico de recebimento, marcar **Imprimir Dados do Contrato do Cliente**. A amostra recebida em 07/12/2026 possui 59 colunas (layout anterior com 58), primeira aba, cabeçalho na linha 7. A nova coluna B, CONTRATO CLIENTE, desloca as demais colunas. Não versionar a amostra real nem seus dados pessoais no GitHub.
+
+Mapeamento de referência (letras apenas informativas; usar nomes exatos dos cabeçalhos, normalização determinística já existente e validação de duplicidade de campos críticos):
+
+| Cabeçalho | Layout anterior | Layout atualizado | Finalidade |
+|---|---|---|---|
+| CONTRATO | A | A | Contrato MX, identificação interna |
+| CONTRATO CLIENTE | — | B | Identificador comercial da trading/armazém |
+| DESC.ITEM | N | O | Produto |
+| COD.EMPRESA | O | P | Código da cooperativa |
+| EMPRESA | P | Q | Nome da cooperativa |
+| DATA EMISSÃO | R | S | Data do contrato/emissão |
+| DATA VENCTO | S | T | Vencimento |
+| DATA PAGAMENTO | U | V | Data no ERP, não comprovação bancária |
+| MOEDA | V | W | Moeda do contrato |
+| PESO CONTRATADO | AA | AB | kg contratados |
+| PESO ENTREGUE | AB | AC | kg entregues fisicamente |
+| PREÇO UNIT. S/ICMS | AI | AJ | Preço da saca na moeda contratual |
+| VALOR NEGOCIAÇÃO | AJ | AK | Valor financeiro de referência na moeda contratual |
+| PESO PAGAMENTO | AN | AO | Campo original informativo |
+| CONTRATO VINCULADO | AS | AT | Contrato MX vinculado |
+| CLIFOR CONTR. VINCULADO | AT | AU | Trading/armazém vinculado |
+| VALOR CONTR. VINCULADO | AU | AV | Valor vinculado informativo |
+
+- Compatibilidade com os dois layouts: CONTRATO CLIENTE opcional na estrutura legada e pode estar vazio em linhas válidas do layout atualizado. Não bloquear a conciliação financeira por sua ausência. Não confundir com CONTRATO ou CONTRATO VINCULADO; não substituir a chave financeira nem presumir unicidade global. Tratar como identificador textual, sem separador de milhar ou perda de zeros à esquerda quando presentes na origem; busca global, filtro avançado, ordenação, gerenciador de colunas, drawer, histórico/snapshot e exportação devem suportá-lo. Não preencher históricos antigos por aproximação.
+- Exibir EMPRESA como Cooperativa (manter identificador original de coluna); filtro por cooperativa com código e nome, aproveitando o filtro existente. Não confundir com trading ou agricultor. Evitar duplicar filtros.
+- Evoluir do último relatório ativo para um cadastro operacional acumulado por cooperativa e contrato MX: importar A, depois B, mantém A e B consultáveis; relatório com várias cooperativas distribui os registros por sua identidade; reimportação atualiza/inclui registros sem duplicar e preserva histórico, saldos e estornos. Não apagar, encerrar ou inferir quitação de contratos ausentes de uma extração por período. Manter origem, data de importação e informação de atualização por contrato; disponibilizar esses dados no detalhe, sem poluir a tabela. Ausência no último arquivo não é confirmação de que o saldo contratual permanece atualizado; sinalizar a origem/desatualização de forma operacional e preservar bloqueios de segurança. Não apresentar dados antigos como atualizados.
+- Identidade preferencial: COD.EMPRESA + CONTRATO; preservar regra existente de fallback por nome inequívoco e bloqueios de ambiguidades. Mesmos números em cooperativas diferentes não compartilham saldo. Conciliação mantém uma cooperativa e uma trading por referência; não confundir a seleção visual de várias cooperativas com permissão de misturar seus pagamentos. Respeitar conflitos de identidade, moeda, valor negociado, vínculo e trading: não sobrescrever silenciosamente dados financeiros incompatíveis com histórico. Reimportação inválida deve preservar registros e seleção anterior conforme fluxo vigente.
+- Persistência e leitura precisam refletir o conjunto ativo consolidado, não apenas as chaves do último relatório. Migrar o estado existente sem duplicar contratos ou reativar automaticamente registros históricos ausentes/conflitantes. Preservar revisão, atomicidade, idempotência, validação de servidor e desempenho (não duplicar arquivos completos sem necessidade). Definir transição compatível com dados existentes após conferir a versão efetivamente aplicada no ambiente.
+- Aceite: ambos os layouts importam corretamente; pesquisa pelo contrato comercial encontra os registros esperados; identificador vazio não impede conciliar; cooperativas distintas com mesmo contrato ficam isoladas; importações A → B → A e A+B preservam registros e histórico, inclusive conflitos e extrações parciais; nenhum impacto no GRL053.
+
+### 13.3. Fase 07 — Volume financeiro equivalente e datas
+
+Regras confirmadas: saca de 60 kg para todos os produtos do módulo; PESO CONTRATADO em kg, PREÇO UNIT. S/ICMS é preço negociado por saca na moeda V do layout anterior (W no novo), BRL ou USD; VALOR NEGOCIAÇÃO continua sendo a base financeira homologada, não VALOR CONTR. VINCULADO. Referir-se aos cabeçalhos, não às letras. A amostra de cinco contratos BRL de milho é coerente com peso / 60 × preço da saca, arredondado em centavos; validar também USD, outras condições e casos-limite com dados sintéticos e amostra USD quando disponível.
+
+- Para cada parcela ativa confirmada: valor na moeda do contrato = BRL recebido para BRL; para USD, equivalente contratual apurado pelo motor existente com PTAX negociada daquela parcela. Sacas equivalentes = valor na moeda contratual ÷ preço por saca; kg equivalentes = sacas × 60; toneladas = kg ÷ 1.000. Saldo de volume = peso contratado − soma dos kg financeiros equivalentes de parcelas ativas. Não reprecificar parcelas passadas com PTAX ou preços atuais. Exemplo sintético: 600 kg, R$ 100/sc, AJ R$ 1.000, recebimento R$ 900 → 540 kg equivalentes, saldo 60 kg e R$ 100.
+- Peso financeiro equivalente não é entrega física (PESO ENTREGUE) nem comprovação de pagamento ao agricultor; preservar ambos como conceitos distintos. Exibir volume contratado, conciliado e saldo em toneladas, com sacas disponíveis no gerenciador/detalhes. Usar precisão decimal/exata compatível com motor financeiro, arredondar somente para exibição e definir tratamento de resíduos de centavos com testes; quitação integral financeira pode fechar resíduo exclusivamente de arredondamento demonstrável quando a base peso/preço/valor for coerente. Não usar tolerância para alterar regra financeira homologada de igualdade em centavos.
+- Peso/preço ausente, zero, unidade inválida ou divergência relevante entre AJ e peso/preço: sinalizar volume indisponível ou divergente, sem fabricar volume nem forçar saldo zero. Preservar análise financeira validada e explicitar a pendência volumétrica. Mudança posterior de peso ou preço com histórico deve ser tratada como conflito/revisão de dados, não recalcular parcelas salvas.
+- Persistir em cada nova alocação os dados necessários para reprodução do cálculo (peso, preço, moeda, valor contratual, PTAX, volume equivalente e versão da regra), com cálculo definitivo validado no servidor. Estorno preserva o registro original e restitui o saldo correspondente financeiro e volumétrico. Histórico legado sem base documental suficiente mantém volume desconhecido; não retroagir preço atual como fato histórico. Se houver parcelas legadas com volume indeterminado, não apresentar saldo volumétrico total como definitivo.
+- Data do contrato = DATA EMISSÃO do ERP; vencimento e DATA PAGAMENTO do ERP permanecem disponíveis e distintos da data efetiva do crédito bancário. Na confirmação manual de novo recebimento, informar data efetiva do crédito, editável (pode sugerir a data local do dia, mas deve permitir confirmação/correção pelo operador). Registrar automaticamente data/hora de confirmação e de estorno pelo servidor; datas bancárias e de contrato são datas civis, sem deslocamento de fuso, timestamps exibidos em Cuiabá. Não inventar data bancária para históricos existentes. Último recebimento conciliado e última conciliação são derivados das parcelas ativas; histórico por parcela mantém datas individuais.
+- Atualizar histórico, drawer, colunas e Excel existente com contrato cliente, cooperativa, datas, preço, volume e saldos; exportar apenas conciliações confirmadas ativas, identificar indisponibilidade, manter valor bruto conciliado, PTAX histórica e agrupamento correto. Não somar sacas/toneladas de produtos diferentes sem identificação nem moedas diferentes sem conversão válida.
+- Aceite: BRL integral e parcial; USD com diferentes taxas por parcela; arredondamento residual; preço/peso inválido; múltiplas parcelas e estorno; datas distintas; legado sem dados; reimportação e exportação coerentes.
+
+### 13.4. Fase 08 — Importação OFX
+
+Novo escopo substitui a restrição histórica de não importar extratos. Implementar somente após homologar Fases 06–07. Solicitar amostras OFX dos bancos efetivamente usados, preferencialmente anonimizadas; validar variantes reais antes de fechar o parser. Sem API bancária, OCR, IA ou integração externa; parse local no navegador com validação de conteúdo e persistência normalizada no servidor. Não armazenar arquivo bruto por padrão; manter metadados de importação, conta, identificador bancário, data, valor, natureza crédito/débito, descrição e dados necessários à auditoria. Não expor dados bancários em logs ou repositório.
+
+- Associar conta de forma explícita à cooperativa (não inferir pelo nome do arquivo); permitir múltiplas contas quando necessário, respeitando escopo por cooperativa. Importar períodos sobrepostos sem duplicar, usando identidade banco/conta + FITID quando disponível; detectar conflito de mesmo identificador com dados diferentes. Identificador ausente ou instável exige revisão explícita, sem deduplicar só por valor/data.
+- Tela/área de extrato compacta, filtros por cooperativa, conta, período, descrição e situação. Créditos são candidatos à conciliação de recebimentos; débitos e lançamentos não relacionados a grãos ficam separados/classificáveis, sem baixa de contratos.
+- Aceite: arquivos válidos e inválidos, variantes comprovadas, contas diferentes, créditos/débitos, duplicidade/reimportação sobreposta, conflitos, recuperação após recarga e proteção de dados. Detalhes de parsing e cadastro de conta dependem das amostras OFX, não de suposição.
+
+### 13.5. Fase 09 — Conciliação bancária integrada e exportação
+
+- Selecionar crédito importado preenche valor, data efetiva e descrição; reutilizar pesquisa, sugestões determinísticas, seleção e distribuição existentes. Operador decide e confirma vínculo; nunca conciliar automaticamente. Permitir um recebimento para vários contratos e várias parcelas por contrato, sempre dentro de uma cooperativa e trading por referência.
+- Separar saldo/status bancário (pendente, parcial, integral, fora do escopo) do saldo/status contratual (pendente, parcial, integral e pendência volumétrica). Um crédito totalmente distribuído pode liquidar somente parte de um contrato. Para distribuir parcialmente um crédito, a referência confirmada é a parcela escolhida e inteiramente distribuída em centavos; o restante continua disponível no lançamento, sem relaxar a igualdade financeira por confirmação. Estorno restabelece apenas as alocações correspondentes e mantém auditoria.
+- Manter entrada manual com origem identificada. Ao importar extrato depois de uma conciliação manual, permitir vinculação explícita e segura à operação já existente, sem baixar novamente o contrato; candidatos ambíguos ficam para revisão. Não inferir identidade de depósitos apenas pelo valor. Proteger contra uso simultâneo e dupla alocação do mesmo crédito/contrato com operação atômica, idempotente e validação de revisão no servidor.
+- Exportar demonstrativo para lançamento humano no Maxicon: resumo por agricultor, detalhe de contratos/parcelas com valores, PTAX, datas e volumes, e extrato conciliado com vínculos e identificação da conta. Preservar identificação histórica, separar pendências e estornos; não declarar pagamento ao produtor executado.
+- Aceite: crédito dividido entre contratos, crédito parcialmente distribuído em confirmações sucessivas, contrato pago em vários créditos, estorno, concorrência, conciliação manual posteriormente vinculada sem dupla baixa, segregação por conta/cooperativa/trading e Excel validado pelo financeiro.
+
+### 13.6. Restrições transversais e entrega
+
+Preservar acesso por senha única da equipe e RLS, sem leitura/gravação pública, segredos no frontend ou permissões ampliadas. O isolamento atual é lógico, não autorização por usuário/cooperativa; não alegar auditoria individual sem identidade individual. Manter RPCs e validação server-side, revisão e idempotência. Verificar migrations, journal, snapshots Drizzle, dependências e histórico efetivamente aplicado; migrations aplicadas não são reescritas. A preparação de migrations não autoriza aplicar no banco real, executar backfill/destruição ou publicar. A documentação da main registra pendência da migration 0002 e atualização de team-login: verificar situação antes de evoluir persistência, sem presumir aplicação. Homologar cada fase no Preview com testes proporcionais (incluindo regressão GRL053) antes de iniciar a seguinte. Atualizar README e esta seção com o estado realmente entregue, mantendo documentação histórica e sem duplicar regras. As decisões de apresentação, tratamento de resíduos, transição de legados e detalhes OFX que ainda exigem validação não autorizam inventar dados ou substituir regras homologadas.
