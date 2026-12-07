@@ -39,6 +39,7 @@ export const grl019Imports = pgTable("grl019_imports", {
   receipts: integer("recebimentos").notNull().default(0),
   shipments: integer("expedicoes").notNull().default(0),
   report: text("report"),
+  reportColumns: jsonb("report_columns"),
   contractKeys: jsonb("contract_keys"),
   validatedRevision: bigint("validated_revision", { mode: "number" }),
 }, (table) => [
@@ -57,11 +58,29 @@ export const grl019Contracts = pgTable("grl019_contratos", {
   updatedAt: date("updated_at").notNull().defaultNow(),
   snapshot: jsonb("snapshot"),
   companyScope: text("company_scope"),
+  sourceImportId: uuid("source_import_id"),
+  sourceRow: jsonb("source_row"),
+  sourceCurrent: boolean("source_current").notNull().default(false),
 }, (table) => [
   check("grl019_contratos_currency_check", sql`${table.currency} in ('BRL', 'USD')`),
   check("grl019_contratos_negotiated_units_check", sql`${table.negotiatedUnits} > 0`),
   index("grl019_contratos_import_idx").on(table.importId),
   teamRead("Equipe le contratos"),
+]).enableRLS();
+
+export const grl019PendingContracts = pgTable("grl019_pendencias", {
+  key: text("key").primaryKey(),
+  number: text("contract_number").notNull(),
+  companyCode: text("company_code").notNull(),
+  companyName: text("company_name").notNull(),
+  sourceImportId: uuid("source_import_id").notNull(),
+  sourcePosition: integer("source_position").notNull(),
+  sourceRow: jsonb("source_row"),
+  reason: text("reason").notNull(),
+}, (table) => [
+  index("grl019_pendencias_source_idx").on(table.sourceImportId),
+  index("grl019_pendencias_number_idx").on(table.number),
+  teamRead("Equipe le pendencias"),
 ]).enableRLS();
 
 export const grl019Reconciliations = pgTable("grl019_conciliacoes", {

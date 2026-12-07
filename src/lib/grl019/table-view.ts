@@ -28,6 +28,8 @@ export const allocationColumnIds = ["system:allocation", "system:ptax", "system:
 export const systemColumns: SystemColumn[] = [
   { id: "system:status", label: "SITUAÇÃO DA ANÁLISE", value: (row) => {
     if (row.draft?.balanceAfter != null) return row.draft.balanceAfter === 0 ? "Integral prevista" : "Parcial prevista";
+    if (row.contrato.pendencia) return "Bloqueado";
+    if (row.contrato.origem?.desatualizado) return "Desatualizado";
     if (row.account.paid > 0 && row.account.balance === 0) return "Integral no módulo";
     if (row.account.issue?.startsWith("Trading ambígua")) return "Trading ambígua";
     if (row.account.issue?.startsWith("Trading ausente")) return "Trading ausente";
@@ -47,12 +49,14 @@ export const systemColumns: SystemColumn[] = [
 
 const originalId = (label: string) => `original:${JSON.stringify([label, 0])}`;
 const defaultIds = [
-  "system:status", originalId("CONTRATO"), originalId("NOME/RAZÃO SOCIAL"), ...allocationColumnIds,
+  "system:status", originalId("CONTRATO"), originalId("CONTRATO CLIENTE"), originalId("EMPRESA"), originalId("NOME/RAZÃO SOCIAL"), ...allocationColumnIds,
   ...["CLIFOR CONTR. VINCULADO", "CONTRATO VINCULADO", "MOEDA", "VALOR NEGOCIAÇÃO"].map(originalId),
   "system:converted", "system:difference",
 ];
 
-const isContractId = (label: string) => /^(CONTRATO|CONTRATO VINCULADO)$/.test(label.trim().replace(/\s+/g, " ").toUpperCase());
+const isContractId = (label: string) => /^(CONTRATO|CONTRATO CLIENTE|CONTRATO VINCULADO|COD\.EMPRESA)$/.test(label.trim().replace(/\s+/g, " ").toUpperCase());
+
+const isClientContract = (column: ReportColumn) => /^CONTRATO\s+CLIENTE$/i.test(column.label.trim());
 
 export const isOriginal = (column: ViewColumn): column is ReportColumn => "key" in column;
 export const normalizeSearch = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
@@ -142,6 +146,7 @@ export function originalText(value: unknown, column: ReportColumn): string {
 
 export function cellText(row: SessionCandidate, column: ViewColumn): string {
   if (isOriginal(column)) {
+    if (isClientContract(column)) return row.contrato.contratoCliente ?? "";
     const raw = row.contrato.original[column.key];
     const identifier = row.contrato.formattedIds?.[column.key];
     if (identifier !== undefined) return identifier;
@@ -163,6 +168,7 @@ export function sortCandidates(rows: SessionCandidate[], column: ViewColumn | un
   if (!column) return rows;
   const valueOf = (row: SessionCandidate) => {
     if (!isOriginal(column)) return column.value(row);
+    if (isClientContract(column)) return row.contrato.contratoCliente;
     const value = row.contrato.original[column.key];
     if (isContractId(column.label) && value != null) return String(row.contrato.formattedIds?.[column.key] ?? value);
     if (column.date) return dateValue(value, column.date1904);

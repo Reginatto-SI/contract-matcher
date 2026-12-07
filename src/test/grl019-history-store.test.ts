@@ -133,3 +133,80 @@ it("confere a exportação com a revisão e a sessão da leitura completa, sem b
   await expect(verifyExportRevision("10")).rejects.toThrow("grl019_export_unverified");
   expect(from).not.toHaveBeenCalled();
 });
+
+it("restaura o cadastro de vários arquivos, conserva a origem e evita duplicar um conflito vigente", async () => {
+  const column = (key: string) => ({ id: `original:${JSON.stringify([key, 0])}`, label: key, key, date: false, date1904: false });
+  const latestRow = (empresa: string, code: string) => ({
+    CONTRATO: "001", "COD.EMPRESA": code, EMPRESA: empresa, "TP FATURAMENTO": "RECEBIMENTO",
+  });
+  const latest = {
+    arquivo: "B.xlsx",
+    columns: Object.keys(latestRow("B", "2")).map(column),
+    ...parseGrl019([latestRow("B", "2"), latestRow("A", "1")]),
+  };
+  const archived = { ...latestRow("A", "1"), "CONTRATO CLIENTE": "0042", "\ue0005": 555 };
+  const { original, ...contract } = parseGrl019([archived]).contratos[0];
+  const columns = Object.keys(original).map((key) => key === "\ue0005"
+    ? { ...column(key), id: "original:blank:5", label: "Coluna F" } : column(key));
+  mockHistory("complete", { id: "latest", imported_at: "2026-12-07", report: JSON.stringify(latest), contract_keys: { b: 0 } });
+  rpc.mockImplementation(async (name, args) => {
+    if (name === "grl019_data_revision") {
+      return { ...state("10", "latest"), data: { ...state("10", "latest").data, catalogVersion: 6 } };
+    }
+    expect(name).toBe("grl019_catalog_page");
+    expect(args).toEqual({ p_after: "" });
+    return { error: null, data: {
+      rows: [
+        { key: "a", source_import_id: "older", source_current: false, company_code: "1", updated_at: "2026-12-05",
+          source_row: { ...contract, original: Object.values(original) } },
+        { key: "b", source_import_id: "latest", source_current: true, company_code: "2", updated_at: "2026-12-07", source_row: null },
+      ],
+      sources: {
+        older: { arquivo: "A.xlsx", imported_at: "2026-12-06", report_columns: columns },
+        latest: { arquivo: "B.xlsx", imported_at: "2026-12-07", report_columns: latest.columns },
+      },
+    } };
+  });
+  const restored = (await loadCloudData()).latest;
+  expect(restored?.keys).toEqual(["b", "a"]);
+  expect(restored?.report.contratos).toMatchObject([
+    { empresa: "B", origem: { desatualizado: false, arquivo: "B.xlsx" } },
+    { empresa: "A", contratoCliente: "0042", original: { ["\0" + "5"]: 555 },
+      origem: { desatualizado: true, arquivo: "A.xlsx", importadoEm: "2026-12-06", atualizadoEm: "2026-12-05" } },
+  ]);
+});
+
+it("recarrega a referência oficial e o motivo da pendência com a chave financeira separada", async () => {
+  const column = (key: string) => ({ id: key, label: key, key, date: false, date1904: false });
+  const row = (mx: string, code: string) => ({
+    CONTRATO: mx, EMPRESA: `Cooperativa ${code}`, "COD.EMPRESA": code, "TP FATURAMENTO": "RECEBIMENTO",
+  });
+  const current = { arquivo: "B.xlsx", columns: Object.keys(row("100", "2")).map(column),
+    ...parseGrl019([row("100", "2"), row("101", "2"), row("101", "2")]) };
+  const archived = parseGrl019([row("100", "1")]).contratos[0];
+  mockHistory("complete", { id: "latest", imported_at: "2026-12-07", report: JSON.stringify(current), contract_keys: { b: 0 } });
+  rpc.mockImplementation(async (name) => {
+    if (name === "grl019_data_revision") return { data: { ...state("10", "latest").data, catalogVersion: 7 }, error: null };
+    expect(name).toBe("grl019_catalog_page");
+    return { error: null, data: {
+      rows: [
+        { key: "b", source_import_id: "latest", source_current: true, company_code: "2", updated_at: "2026-12-07",
+          source_row: null, client_contract: "000448", client_contract_carried: true },
+        { key: "pending:A", source_import_id: "older", company_code: "1", source_row: archived, reason: "trading" },
+        { key: "pending:B", source_import_id: "latest", company_code: "2", source_position: 1, reason: "duplicate" },
+      ],
+      sources: {
+        older: { arquivo: "A.xlsx", imported_at: "2026-12-06", report_columns: current.columns },
+        latest: { arquivo: "B.xlsx", imported_at: "2026-12-07", report_columns: current.columns },
+      },
+    } };
+  });
+
+  const latest = (await loadCloudData()).latest;
+  expect(latest?.keys).toEqual(["b", null, null]);
+  expect(latest?.report.contratos).toMatchObject([
+    { empresa: "Cooperativa 2", contratoCliente: "000448", contratoClienteHerdado: true },
+    { contrato: "101", pendencia: { arquivo: "B.xlsx", motivo: expect.stringContaining("duplicado") } },
+    { contrato: "100", empresa: "Cooperativa 1", pendencia: { arquivo: "A.xlsx", motivo: expect.stringContaining("Trading") } },
+  ]);
+});

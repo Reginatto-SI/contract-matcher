@@ -8,6 +8,8 @@ import {
 export interface ContractSnapshot {
   key: string;
   contract: string;
+  clientContract?: string;
+  clientContractCarried?: boolean;
   company: string;
   companyCode: string;
   identity: string;
@@ -114,7 +116,7 @@ export function makeAccounts(contracts: Grl019Contrato[], history: Reconciliatio
       contract,
       owner: JSON.stringify([normalizeId(contract.codClifor), contract.cpfCnpj.replace(/\D/g, ""),
         contract.codClifor || contract.cpfCnpj ? "" : normalizeId(contract.agricultor)]),
-      code: normalizeCode(String(rawCode ?? "")),
+      code: normalizeCode(String(contract.codigoCooperativa || rawCode || "")),
       name: normalizeId(contract.empresa),
       number: normalizeCode(contract.contrato),
     };
@@ -173,10 +175,10 @@ export function makeAccounts(contracts: Grl019Contrato[], history: Reconciliatio
     const units = cents === null ? null : cents * (contract.moeda === "USD" ? USD_UNITS_PER_CENT : 1);
 
     let issue: string | null = null;
-    if (ambiguousTrading) issue = "Trading ambígua: o cabeçalho de vínculo (AT) aparece mais de uma vez.";
+    if (ambiguousTrading) issue = "Trading ambígua: o cabeçalho de vínculo aparece mais de uma vez.";
     else if (ambiguousLayout) issue = "O relatório contém cabeçalhos financeiros ou de identificação duplicados.";
     else if ((!code && !name) || !number) issue = "Informe um relatório com cooperativa e contrato identificados.";
-    else if (currentMatches.length > 1) issue = "O contrato aparece mais de uma vez na mesma cooperativa.";
+    else if (!approvedKey && currentMatches.length > 1) issue = "O contrato aparece mais de uma vez na mesma cooperativa.";
     else if (!approvedKey && (previousMatches.length > 1 || unresolved ||
       (previous && peers.filter((peer) => matchesLedger(peer, previous)).length > 1))) {
       issue = "Identificação ambígua ante o histórico. Confira o código da cooperativa e o número do contrato.";
@@ -192,6 +194,7 @@ export function makeAccounts(contracts: Grl019Contrato[], history: Reconciliatio
     const snapshot: ContractSnapshot = {
       key: approvedKey ?? previous?.snapshot.key ?? JSON.stringify(code ? ["code", code, id] : ["name", name, id]),
       contract: contract.contrato, company: contract.empresa, companyCode: code || previous?.code || "", identity: scope.owner,
+      clientContract: contract.contratoCliente,
       currency: contract.moeda, negotiatedCents: cents, linkedContract: contract.contratoVinculado, trading: contract.trading,
     };
     const divergences = previous ? contractDivergences(scope, previous.snapshot) : [];

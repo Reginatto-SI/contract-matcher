@@ -3,13 +3,14 @@ import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import * as XLSX from "xlsx";
 import Grl019 from "@/pages/Grl019";
+import type { StoredImport } from "@/lib/grl019/history-store";
 import { GRL019_LAYOUT } from "@/lib/grl019/layout";
 import { readGrl019Report, type Grl019Report } from "@/lib/grl019/report";
 import { makeAccounts, type Reconciliation } from "@/lib/grl019/session";
 import { preferenceKey } from "@/lib/grl019/table-view";
 
 // Servidor simulado em memória: o teste de frontend nunca chama o backend real.
-const cloud = vi.hoisted(() => ({ history: [] as { id: string; reversedAt?: string | null }[], clock: 0, failNext: false }));
+const cloud = vi.hoisted(() => ({ history: [] as { id: string; reversedAt?: string | null }[], clock: 0, failNext: false, latest: null as StoredImport | null }));
 const { verifyExport, downloadExcel } = vi.hoisted(() => ({
   verifyExport: vi.fn<(revision: string) => Promise<void>>(), downloadExcel: vi.fn(),
 }));
@@ -17,7 +18,7 @@ vi.mock("@/lib/grl019/export-xlsx", () => ({ downloadGrl019Excel: downloadExcel 
 vi.mock("@/lib/grl019/history-store", () => ({
   cloudErrorMessage: () => "Falha simulada.",
   cloudNeedsReload: () => false,
-  loadCloudData: async () => ({ rows: cloud.history.map((item) => ({ ...item })), latest: null, shared: null, revision: "0" }),
+  loadCloudData: async () => ({ rows: cloud.history.map((item) => ({ ...item })), latest: cloud.latest, shared: null, revision: "0" }),
   saveSharedPreferences: async () => undefined,
   saveImport: async (report: Grl019Report) => {
     const accounts = makeAccounts(report.contratos, cloud.history as Reconciliation[], report.columns);
@@ -74,7 +75,74 @@ async function renderModule() {
   return view;
 }
 
-afterEach(() => { localStorage.clear(); cloud.history = []; cloud.failNext = false; verifyExport.mockReset(); downloadExcel.mockClear(); });
+afterEach(() => { localStorage.clear(); cloud.history = []; cloud.latest = null; cloud.failNext = false; verifyExport.mockReset(); downloadExcel.mockClear(); });
+
+it("importa 59 colunas, encontra o contrato cliente textual e abre seu detalhe", async () => {
+  const updated = [headers[0], "CONTRATO CLIENTE", ...headers.slice(1)];
+  const first = contract("100", 100, "", "R$", 46000);
+  const second = contract("101", 100, "", "R$", 46000);
+  const file = spreadsheet("sintetico.xlsx", updated, [
+    [first[0], { t: "n", v: 729, z: "000000" }, ...first.slice(1)],
+    [second[0], "", ...second.slice(1)],
+  ]);
+  const report = await readGrl019Report(file);
+  expect(report.columns).toHaveLength(59);
+  expect(report.contratos.map(({ contratoCliente }) => contratoCliente)).toEqual(["000729", ""]);
+  expect(report.contratos[0].original["CONTRATO CLIENTE"]).toBe("000729");
+
+  await renderModule();
+  submitImport(await openImport(), file);
+  const table = await screen.findByRole("table");
+  expect(await within(table).findByText("000729")).toBeVisible();
+  expect(within(table).getByRole("button", { name: "Cooperativa" })).toBeVisible();
+  fireEvent.click(within(table).getByRole("button", { name: /Detalhes do contrato 100/ }));
+  const detail = await screen.findByRole("dialog", { name: "Contrato MX 100" });
+  expect(within(detail).getByText("000729")).toBeVisible();
+  fireEvent.click(within(detail).getByRole("button", { name: "Close" }));
+  fireEvent.change(screen.getByLabelText("Pesquisa global"), { target: { value: "000729" } });
+  expect(within(table).queryByRole("button", { name: /Detalhes do contrato 101/ })).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Pesquisa global"), { target: { value: "" } });
+  fireEvent.click(screen.getByRole("button", { name: /Mais filtros/ }));
+  fireEvent.change(screen.getByLabelText("Contrato cliente"), { target: { value: "000729" } });
+  fireEvent.click(screen.getByRole("button", { name: /Aplicar filtros/ }));
+  expect(within(table).queryByRole("button", { name: /Detalhes do contrato 101/ })).not.toBeInTheDocument();
+});
+
+it("consulta referências herdadas e pendências do cadastro recarregado", async () => {
+  const report = await readGrl019Report(spreadsheet("legado.xlsx", headers, [
+    contract("101", 100), contract("102", 100), contract("103", 100),
+  ]));
+  expect(report.contratos[0].contratoCliente).toBeUndefined();
+  report.contratos[0].contratoCliente = "000448";
+  report.contratos[0].contratoClienteHerdado = true;
+  report.contratos[1].pendencia = {
+    arquivo: "cooperativa-A.xlsx", importadoEm: "2026-12-07T12:00:00Z", motivo: "Trading vinculada ausente ou inválida.",
+  };
+  cloud.latest = { id: "legado", importedAt: "2026-12-07T12:00:00Z", report, keys: ["valid", null, "other"] };
+
+  await renderModule();
+  const table = await screen.findByRole("table");
+  expect(within(table).getByText("000448")).toBeVisible();
+  expect(within(table).getByRole("checkbox", { name: /^Selecionar contrato 102/ })).toBeDisabled();
+  fireEvent.click(within(table).getByRole("button", { name: /^Detalhes do contrato 102/ }));
+  const pending = await screen.findByRole("dialog", { name: "Contrato MX 102" });
+  expect(within(pending).getByText(/Trading vinculada ausente/)).toBeVisible();
+  expect(within(pending).getByText("cooperativa-A.xlsx")).toBeVisible();
+  fireEvent.click(within(pending).getByRole("button", { name: "Close" }));
+
+  fireEvent.change(screen.getByLabelText("Pesquisa global"), { target: { value: "000448" } });
+  expect(within(table).queryByRole("button", { name: /^Detalhes do contrato 103/ })).not.toBeInTheDocument();
+  fireEvent.click(within(table).getByRole("button", { name: /^Detalhes do contrato 101/ }));
+  const detail = await screen.findByRole("dialog", { name: "Contrato MX 101" });
+  expect(within(detail).getByText(/Referência anterior/)).toBeVisible();
+  fireEvent.click(within(detail).getByRole("button", { name: "Close" }));
+
+  fireEvent.change(screen.getByLabelText("Pesquisa global"), { target: { value: "" } });
+  fireEvent.click(screen.getByRole("button", { name: /Mais filtros/ }));
+  fireEvent.change(screen.getByLabelText("Contrato cliente"), { target: { value: "000448" } });
+  fireEvent.click(screen.getByRole("button", { name: /Aplicar filtros/ }));
+  expect(within(table).queryByRole("button", { name: /^Detalhes do contrato 103/ })).not.toBeInTheDocument();
+});
 
 it("preserva 58 cabeçalhos e os valores originais em XLS e XLSX", async () => {
   const original = [...headers.slice(0, -1), "CAMPO COMPLEMENTAR"];
@@ -524,7 +592,7 @@ it("combina filtros exatos, diferencia homônimos e limpa a pesquisa mantendo o 
   const candidates = () => screen.getByText("Contratos candidatos", { selector: "dt" }).nextElementSibling;
   const row = (id: string) => within(table).getByRole("row", { name: new RegExp(id) });
   expect(within(table).getByRole("button", { name: "Trading / Armazém vinculado" }))
-    .toHaveAttribute("title", "Coluna AT do GRL019 · CLIFOR CONTR. VINCULADO");
+    .toHaveAttribute("title", "Cabeçalho no GRL019: CLIFOR CONTR. VINCULADO");
 
   const filters = within(screen.getByRole("region", { name: "Filtros de contratos" }));
   fireEvent.click(filters.getByRole("button", { name: /^Trading \/ Armazém vinculado/ }));

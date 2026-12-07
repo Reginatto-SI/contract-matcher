@@ -1,3 +1,4 @@
+import { grl019ColumnTitle } from "@/lib/grl019/filters";
 import { useState } from "react";
 import { ArrowDown, ArrowUp, Columns3, Pin } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -21,7 +22,7 @@ export function ColumnDialog({ columns, preferences, disabled, selectionActive, 
   const [draft, setDraft] = useState<ColumnPreference[]>([]);
   const [query, setQuery] = useState("");
   const byId = new Map(columns.map((column) => [column.id, column]));
-  const matches = draft.filter(({ id }) => normalizeSearch(byId.get(id)?.label ?? "").includes(normalizeSearch(query)));
+  const matches = draft.filter(({ id }) => normalizeSearch(grl019ColumnTitle(byId.get(id)?.label ?? "")).includes(normalizeSearch(query)));
 
   function update(id: string, change: Partial<Omit<ColumnPreference, "id">>) {
     setDraft((current) => current.map((item) => item.id === id ? { ...item, ...change } : item));
@@ -66,7 +67,7 @@ export function ColumnDialog({ columns, preferences, disabled, selectionActive, 
                 </h3>
                 <ul className="divide-y">
                   {items.map((item) => {
-                    const label = byId.get(item.id)!.label;
+                    const label = grl019ColumnTitle(byId.get(item.id)!.label);
                     const index = draft.findIndex(({ id }) => id === item.id);
                     return (
                       <li key={item.id} className="flex items-center gap-1 px-2 py-1.5 sm:gap-2 sm:px-3">

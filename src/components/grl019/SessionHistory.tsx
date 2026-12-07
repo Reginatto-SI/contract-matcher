@@ -87,7 +87,7 @@ export function SessionHistory({ history, onUndo, onExport, exporting, disabled 
               <ul className="mt-2 divide-y border-t">
                 {payment.allocations.map((item) => (
                   <li key={item.contract.key} className="flex flex-wrap justify-between gap-x-3 gap-y-1 py-2 text-sm">
-                    <span>Contrato {item.contract.contract} · {item.contract.company}</span>
+                    <span>Contrato {item.contract.contract} · {item.contract.company}{item.contract.clientContract && ` · Contrato cliente ${item.contract.clientContract}`}</span>
                     <span className="tabular-nums">
                       {formatCents(item.brlCents)}
                       {item.ptaxMicros !== null && ` · ${exactUsd(item.units)} · PTAX ${formatPtax(item.ptaxMicros)}`}

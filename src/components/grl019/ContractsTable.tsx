@@ -3,10 +3,11 @@ import { ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, FileSearch 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Input } from "@/components/ui/input";
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
-import { tradingColumnTitle } from "@/lib/grl019/filters";
+import { grl019ColumnTitle } from "@/lib/grl019/filters";
 import { exactUsd, formatBalance, formatPtax, normalizeAmountText, normalizePtaxText } from "@/lib/grl019/money";
 import type { Grl019Contrato } from "@/lib/grl019/parse";
 import { cellText, isMonetary, isOriginal, type ColumnSort, type SessionCandidate, type ViewColumn } from "@/lib/grl019/table-view";
@@ -34,6 +35,13 @@ export function ContractsTable({
 }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const [viewportWidth, setViewportWidth] = useState(0);
+  const [detail, setDetail] = useState<Grl019Contrato | null>(null);
+  const detailTrigger = useRef<HTMLButtonElement>(null);
+  const detailRow = detail && rows.find(({ contrato }) => contrato === detail);
+  const provenance = detailRow?.contrato.origem;
+  const formattedDate = (date: string) => new Date(date).toLocaleString("pt-BR", {
+    timeZone: "America/Cuiaba", dateStyle: "short", timeStyle: "short",
+  });
 
   useEffect(() => {
     const element = viewport.current;
@@ -61,7 +69,7 @@ export function ContractsTable({
   const contentWidths = columns.map(({ column }) => {
     let longest = 0;
     for (const row of sample) longest = Math.max(longest, cellText(row, column).length);
-    const heading = isOriginal(column) ? tradingColumnTitle(column.label) : column.label;
+    const heading = isOriginal(column) ? grl019ColumnTitle(column.label) : column.label;
     const words = heading.split(/\s+/);
     const label = Math.max(...words.map((word) => word.length * 8.6), Math.min(heading.length, 20) * 6.6);
     const editable = column.id === "system:allocation" || column.id === "system:ptax";
@@ -102,8 +110,8 @@ export function ContractsTable({
               {tableColumns.map(({ column, left }) => {
                 const direction = sort?.id === column.id ? sort.direction : null;
                 const Icon = direction === "asc" ? ArrowUp : direction === "desc" ? ArrowDown : ArrowDownUp;
-                const label = isOriginal(column) ? tradingColumnTitle(column.label) : column.label;
-                const source = label !== column.label ? `Coluna AT do GRL019 · ${column.label}` : undefined;
+                const label = isOriginal(column) ? grl019ColumnTitle(column.label) : column.label;
+                const source = label !== column.label ? `Cabeçalho no GRL019: ${column.label}` : undefined;
                 return (
                   <TableHead key={column.id} scope="col"
                     aria-sort={direction === "asc" ? "ascending" : direction === "desc" ? "descending" : undefined}
@@ -175,11 +183,19 @@ export function ContractsTable({
                             onChange={(event) => onAmount(row.contrato, event.target.value)} />
                         ) : column.id === "system:status" ? (
                           <Badge variant={issue ? "outline" : "secondary"}
-                            className={cn("whitespace-normal", row.account.paid > 0 && row.account.balance === 0 && "bg-success-soft text-success",
+                            className={cn("whitespace-normal", !row.contrato.origem?.desatualizado && row.account.paid > 0 && row.account.balance === 0 && "bg-success-soft text-success",
                               row.exato && !row.account.issue && "bg-success-soft text-success",
                               block && row.account.balance !== 0 && "border-warning text-foreground")}>
                             {text}
                           </Badge>
+                        ) : isOriginal(column) && column.label.trim().toUpperCase() === "CONTRATO" ? (
+                          <button type="button" className="block w-full truncate text-left text-primary underline-offset-2 hover:underline"
+                            aria-label={`Detalhes do contrato ${description}`} onClick={(event) => {
+                              detailTrigger.current = event.currentTarget;
+                              setDetail(row.contrato);
+                            }}>
+                            {text || "—"}
+                          </button>
                         ) : (
                           <>
                             <span className="block truncate">{text || "—"}</span>
@@ -198,6 +214,40 @@ export function ContractsTable({
           </TableBody>
         </table>
       </div>
+      <Sheet open={!!detailRow} onOpenChange={(open) => { if (!open) setDetail(null); }}>
+        {detailRow && <SheetContent className="overflow-y-auto" onCloseAutoFocus={(event) => {
+          if (detailTrigger.current?.isConnected) {
+            event.preventDefault();
+            detailTrigger.current.focus();
+          }
+        }}>
+          <SheetHeader>
+            <SheetTitle>Contrato MX {detailRow.contrato.contrato}</SheetTitle>
+            <SheetDescription>{detailRow.account.issue ?? "Identificação e origem do contrato no cadastro."}</SheetDescription>
+          </SheetHeader>
+          <dl className="mt-4 space-y-3 break-words text-sm">
+            <div><dt className="font-medium">Cooperativa</dt><dd>{detailRow.contrato.empresa || "—"}</dd></div>
+            <div>
+              <dt className="font-medium">Contrato cliente</dt>
+              <dd>{detailRow.contrato.contratoCliente || "—"}</dd>
+              {detailRow.contrato.contratoClienteHerdado &&
+                <dd className="text-muted-foreground">Referência anterior. A extração mais recente veio sem a coluna Contrato cliente.</dd>}
+            </div>
+            <div><dt className="font-medium">Contrato vinculado</dt><dd>{detailRow.contrato.contratoVinculado || "—"}</dd></div>
+            {detailRow.account.balance !== null && detailRow.contrato.moeda &&
+              <div><dt className="font-medium">Saldo registrado</dt><dd>{formatBalance(detailRow.account.balance, detailRow.contrato.moeda)}</dd></div>}
+            {detailRow.contrato.pendencia && <>
+              <div><dt className="font-medium">Arquivo da pendência</dt><dd>{detailRow.contrato.pendencia.arquivo}</dd></div>
+              <div><dt className="font-medium">Importação da pendência</dt><dd>{formattedDate(detailRow.contrato.pendencia.importadoEm)}</dd></div>
+            </>}
+            {provenance && <>
+              <div><dt className="font-medium">Arquivo de origem</dt><dd>{provenance.arquivo}</dd></div>
+              <div><dt className="font-medium">Última importação do contrato</dt><dd>{formattedDate(provenance.importadoEm)}</dd></div>
+              <div><dt className="font-medium">Última alteração do cadastro financeiro</dt><dd>{formattedDate(provenance.atualizadoEm)}</dd></div>
+            </>}
+          </dl>
+        </SheetContent>}
+      </Sheet>
       {rows.length === 0 && (
         <div className="flex flex-col items-center gap-2 px-4 py-10 text-center">
           <FileSearch aria-hidden="true" className="mb-1 size-7 text-muted-foreground" />

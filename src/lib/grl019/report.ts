@@ -20,11 +20,18 @@ export async function readGrl019Report(file: File) {
   }
   const date1904 = !!workbook.Workbook?.WBProps?.date1904;
   const names = new Map<string, number>();
+  const critical = new Set([...GRL019_LAYOUT.requiredColumns, "COD.EMPRESA", "CONTRATO CLIENTE"]);
+  const seen = new Set<string>();
 
   const columns = Array.from({ length: range.e.c - range.s.c + 1 }, (_, index): ReportColumn => {
     const c = range.s.c + index;
     const header = sheet[XLSX.utils.encode_cell({ r: headerRow, c })]?.v;
     const label = String(header ?? "");
+    const normalized = label.normalize("NFC").trim().replace(/\s+/g, " ").toUpperCase();
+    if (critical.has(normalized) && seen.has(normalized)) {
+      throw new Error(`Relatório GRL019: cabeçalho duplicado "${normalized}".`);
+    }
+    seen.add(normalized);
     const occurrence = names.get(label) ?? 0;
     names.set(label, occurrence + 1);
     let date = /^DATA\b/i.test(label.trim());
@@ -59,8 +66,9 @@ export async function readGrl019Report(file: File) {
   const parsed = parseGrl019(rows);
   const identifierColumns = columns.flatMap((column, index) => {
     const label = column.label.trim().replace(/\s+/g, " ").toUpperCase();
-    return label === "CONTRATO" || label === "CONTRATO VINCULADO" ? [{ column, label, index }] : [];
+    return ["CONTRATO", "CONTRATO CLIENTE", "CONTRATO VINCULADO", "COD.EMPRESA"].includes(label) ? [{ column, label, index }] : [];
   });
+  const clientColumn = identifierColumns.find(({ label }) => label === "CONTRATO CLIENTE");
   for (const contract of parsed.contratos) {
     const sourceRow = contract.original.__rowNum__;
     if (typeof sourceRow !== "number") continue;
@@ -71,9 +79,11 @@ export async function readGrl019Report(file: File) {
       formattedIds[column.key] = source.w;
       if (column.key === column.label) {
         if (label === "CONTRATO") contract.contrato = source.w;
-        else contract.contratoVinculado = source.w;
+        else if (label === "CONTRATO CLIENTE") contract.contratoCliente = source.w;
+        else if (label === "CONTRATO VINCULADO") contract.contratoVinculado = source.w;
       }
     }
+    if (clientColumn) contract.original[clientColumn.column.key] = contract.contratoCliente || null;
     if (Object.keys(formattedIds).length) contract.formattedIds = formattedIds;
   }
 

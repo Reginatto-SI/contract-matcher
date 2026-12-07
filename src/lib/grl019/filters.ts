@@ -16,6 +16,7 @@ export type FilterField = AdvancedField | "trading" | "farmer";
 export interface AdvancedFilters {
   choices: Partial<Record<AdvancedField, string[]>>;
   contract: string;
+  clientContract: string;
   currency: Moeda | "";
   dateColumn: string;
   from: string;
@@ -25,7 +26,7 @@ export interface AdvancedFilters {
 }
 
 export const emptyFilters: AdvancedFilters = {
-  choices: {}, contract: "", currency: "", dateColumn: "", from: "", to: "", min: "", max: "",
+  choices: {}, contract: "", clientContract: "", currency: "", dateColumn: "", from: "", to: "", min: "", max: "",
 };
 
 export interface FilterOption {
@@ -60,7 +61,7 @@ export function makeFilterCatalog(report: Grl019Report | null) {
   }
 
   report?.contratos.forEach((row, index) => {
-    const code = exact(String((companyCode && row.original[companyCode.key]) ?? "")).replace(/^0+(?=\d+$)/, "");
+    const code = exact(String(row.codigoCooperativa || (companyCode && row.original[companyCode.key]) || "")).replace(/^0+(?=\d+$)/, "");
     const company = exact(row.empresa);
     const cooperative = code ? JSON.stringify(["code", code]) : company ? JSON.stringify(["name", company]) : "";
     cooperatives.set(row, cooperative);
@@ -115,6 +116,7 @@ export function makeAdvancedPredicate(filters: AdvancedFilters, catalog: ReturnT
   const choices = advancedFields.flatMap(([field]) => filters.choices[field]?.length
     ? [{ field, selected: new Set(filters.choices[field]) }] : []);
   const contractText = normalizeSearch(filters.contract);
+  const clientContract = normalizeSearch(filters.clientContract);
   const date = catalog.dates.find(({ id }) => id === filters.dateColumn);
   const { from, to, currency } = filters;
   const min = filterAmount(filters.min);
@@ -131,6 +133,7 @@ export function makeAdvancedPredicate(filters: AdvancedFilters, catalog: ReturnT
   return (row: Grl019Contrato) => {
     if (currency && row.moeda !== currency) return false;
     if (contractText && !normalizeSearch(row.contrato).includes(contractText)) return false;
+    if (clientContract && !normalizeSearch(row.contratoCliente ?? "").includes(clientContract)) return false;
     if (choices.some(({ field, selected }) => !selected.has(selectedValue(row, field)))) return false;
     if (date && (from || to) && !filterDate(row.original[date.key], date, from, to)) return false;
     if (!catalog.valueColumn || (min === null && max === null)) return true;
@@ -143,7 +146,7 @@ export function makeAdvancedPredicate(filters: AdvancedFilters, catalog: ReturnT
 
 export function countAdvancedFilters(filters: AdvancedFilters) {
   return Object.values(filters.choices).filter((items) => items.length).length +
-    Number(!!filters.contract.trim()) + Number(!!filters.currency) +
+    Number(!!filters.contract.trim()) + Number(!!filters.clientContract.trim()) + Number(!!filters.currency) +
     Number(!!filters.dateColumn && !!(filters.from || filters.to)) + Number(!!(filters.min || filters.max));
 }
 
@@ -154,6 +157,12 @@ export function filterSelectionLabel(options: readonly FilterOption[], value: re
   return option ? [option.label, option.detail].filter(Boolean).join(" · ") : empty;
 }
 
-export function tradingColumnTitle(label: string) {
-  return exact(label) === "CLIFOR CONTR. VINCULADO" ? "Trading / Armazém vinculado" : label;
+export function grl019ColumnTitle(label: string) {
+  switch (exact(label)) {
+    case "CLIFOR CONTR. VINCULADO": return "Trading / Armazém vinculado";
+    case "EMPRESA": return "Cooperativa";
+    case "CONTRATO": return "Contrato MX";
+    case "CONTRATO CLIENTE": return "Contrato cliente";
+    default: return label;
+  }
 }
