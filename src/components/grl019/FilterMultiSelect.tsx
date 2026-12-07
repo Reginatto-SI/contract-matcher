@@ -13,12 +13,13 @@ interface Props {
   options: readonly FilterOption[];
   value: string[];
   disabled?: boolean;
+  single?: boolean;
   onChange: (value: string[]) => void;
 }
 
 const pageSize = 50;
 
-export function FilterMultiSelect({ id, label, options, value, disabled, onChange }: Props) {
+export function FilterMultiSelect({ id, label, options, value, disabled, single, onChange }: Props) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
@@ -35,7 +36,8 @@ export function FilterMultiSelect({ id, label, options, value, disabled, onChang
   const summary = filterSelectionLabel(options, value, options.length || disabled ? "Todas" : "Sem opções");
 
   function toggle(id: string, checked: boolean) {
-    onChange(checked ? [...value, id] : value.filter((item) => item !== id));
+    onChange(checked ? single ? [id] : [...value, id] : value.filter((item) => item !== id));
+    if (single) { setOpen(false); setQuery(""); setPage(0); }
   }
 
   function toggleResults() {
@@ -62,12 +64,12 @@ export function FilterMultiSelect({ id, label, options, value, disabled, onChang
             <Input aria-label={`Pesquisar ${label.toLocaleLowerCase("pt-BR")}`} placeholder="Pesquisar…"
               value={query} onChange={(event) => { setQuery(event.target.value); setPage(0); }} className="pl-9" />
           </div>
-          <div className="shrink-0 border-b px-2 py-1">
+          {!single && <div className="shrink-0 border-b px-2 py-1">
             <Button type="button" variant="ghost" size="sm" className="h-auto w-full justify-start whitespace-normal text-left text-xs"
               disabled={!results.length} onClick={toggleResults}>
               {allResultsSelected ? "Desmarcar todos os resultados" : "Selecionar todos os resultados"}
             </Button>
-          </div>
+          </div>}
           <div key={currentPage} role="group" aria-label={`Opções de ${label.toLocaleLowerCase("pt-BR")}`}
             className="min-h-0 max-h-64 overflow-y-auto p-1">
             {!results.length && <p className="px-2 py-5 text-center text-sm text-muted-foreground">Nenhum resultado encontrado.</p>}

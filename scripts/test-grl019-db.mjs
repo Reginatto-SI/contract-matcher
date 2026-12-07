@@ -518,6 +518,71 @@ try {
     resolvedVolId, resolvedVol.revision, day);
   assert.equal(kilograms(regularizedVolume.allocations[0].volume.kg), 100);
 
+  await sql(await readFile(new URL("../drizzle/migrations/0007_grl019_extratos_ofx.sql", import.meta.url), "utf8"), true);
+  const ofxContext = async (accounts) => JSON.parse(await auth(`SELECT public.grl019_ofx_context(${literal(accounts)}::jsonb);`));
+  const ofxImport = async (files) => JSON.parse(await auth(`SELECT public.grl019_ofx_import(${literal(files)}::jsonb);`));
+  const ofxList = async (filters) => JSON.parse(await auth(`SELECT public.grl019_ofx_list(${literal(filters)}::jsonb);`));
+  const rowOfx = (fitid, amount = 12001, extras = {}) => ({ fitid, cents: amount, postedOn: "2026-12-02",
+    type: amount > 0 ? "CREDIT" : "DEBIT", memo: "Operação sintética", reference: null, ...extras });
+  const bankFile = (account, entries, scope) => ({ bank: "748", currency: "BRL", accountType: "CHECKING", account, startOn: "2026-12-01", endOn: "2026-12-09", entries, scope });
+  const accountsOfx = Array.from({ length: 9 }, (_, index) => `000-SINT-${index}`);
+  const batch = accountsOfx.map((account, index) => bankFile(account,
+    Array.from({ length: index === 8 ? 108 : 110 }, (_, seq) => rowOfx(String(seq).padStart(5, "0"),
+      seq < (index === 8 ? 60 : 59) ? 12001 : -123)), index === 8 ? "code:72" : "code:71"));
+  assert.deepEqual((await ofxContext(accountsOfx)).matches, Array(9).fill(null));
+  assert.deepEqual(await ofxImport(batch), { new: 988, duplicates: 0, review: 0 });
+  const bankAccounts = await ofxContext(accountsOfx);
+  assert.equal(bankAccounts.accounts.length, 9);
+  assert.ok(bankAccounts.matches.every(Boolean));
+  assert.ok(!JSON.stringify(bankAccounts).includes(accountsOfx[0]));
+  const repeat = batch.map(({ scope: _scope, ...file }) => ({ ...file, entries: [...file.entries].reverse() }));
+  assert.deepEqual(await ofxImport(repeat), { new: 0, duplicates: 988, review: 0 });
+  assert.equal(await sql("SELECT count(*) FROM public.grl019_ofx_importacoes"), "9");
+  assert.equal((await ofxList({ nature: "credit" })).total, 532);
+  assert.equal((await ofxList({ nature: "debit" })).total, 456);
+  assert.equal((await ofxList({ scope: "code:72" })).total, 108);
+  assert.equal((await ofxList({ accountId: bankAccounts.matches[0], from: "2026-12-03" })).total, 0);
+  const sorted = await ofxList({ accountId: bankAccounts.matches[0], sort: "amount", direction: "asc", page: 0 });
+  assert.equal(sorted.rows.length, 30);
+  assert.ok(sorted.rows.every(({ cents, postedOn }) => cents === -123 && postedOn === "2026-12-02"));
+  const next = await ofxList({ accountId: bankAccounts.matches[0], sort: "amount", direction: "asc", page: 1 });
+  assert.ok(next.rows.every(({ id }) => !sorted.rows.some((row) => row.id === id)));
+
+  const overlap = bankFile(accountsOfx[0], [rowOfx("00000"), rowOfx("00110", 200, { reference: "ref-ofx" })]);
+  assert.deepEqual(await ofxImport([overlap]), { new: 1, duplicates: 1, review: 0 });
+  const bankConflict = bankFile(accountsOfx[0], [
+    rowOfx("00000", 12002), rowOfx("instavel", 200, { reference: "ref-ofx" }),
+  ]);
+  assert.deepEqual(await ofxImport([bankConflict]), { new: 2, duplicates: 0, review: 2 });
+  assert.deepEqual(await ofxImport([bankConflict]), { new: 0, duplicates: 2, review: 0 });
+  const review = await ofxList({ situation: "review" });
+  assert.equal(review.total, 4);
+  assert.deepEqual(review.rows.map(({ review: reason }) => reason).sort(), ["conflict", "conflict", "unstable", "unstable"]);
+  assert.equal((await ofxList({ scope: "code:72", situation: "review" })).total, 0);
+  const originalSource = await sql("SELECT count(DISTINCT import_id) FROM public.grl019_ofx_lancamentos WHERE fitid = '00000'");
+  assert.equal(originalSource, "10");
+  const mark = review.rows[0];
+  await auth(`SELECT public.grl019_ofx_classify(${literal(mark.id)}, true);`);
+  assert.equal((await ofxList({ situation: "nonGrain" })).total, 1);
+  await auth(`SELECT public.grl019_ofx_classify(${literal(mark.id)}, false);`);
+  assert.equal((await ofxList({ situation: "nonGrain" })).total, 0);
+  assert.equal(await sql("SELECT count(*) FROM public.grl019_conciliacoes WHERE id='residuo-regularizado'"), "1");
+
+  await assert.rejects(ofxImport([bankFile(accountsOfx[0], [rowOfx("new")], "code:72")]), /grl019_ofx_association/);
+  const bad = bankFile("000-INVALIDA", [rowOfx("", 12001)], "code:71");
+  await assert.rejects(ofxImport([bankFile("000-REVERTER", [rowOfx("ok")], "code:71"), bad]), /grl019_ofx_invalid/);
+  assert.deepEqual((await ofxContext(["000-REVERTER", "000-INVALIDA"])).matches, [null, null]);
+  await assert.rejects(ofxImport([bankFile(accountsOfx[0], [rowOfx("bad-sign", -1, { type: "CREDIT" })])]), /grl019_ofx_invalid/);
+  await assert.rejects(ofxImport([{ ...overlap, currency: "USD" }]), /grl019_ofx_invalid/);
+  assert.equal((await ofxList({ query: "OPERACAO SINTETICA", accountId: bankAccounts.matches[0] })).total, 113);
+  const bankConcurrent = await Promise.all(Array.from({ length: 2 }, () => ofxImport([
+    bankFile(accountsOfx[0], [rowOfx("concorrente")]),
+  ])));
+  assert.deepEqual(bankConcurrent.map((result) => result.new).sort(), [0, 1]);
+  await assert.rejects(role("anon", "SELECT public.grl019_ofx_list('{}');"), /permission denied/);
+  await assert.rejects(role("authenticated", "SELECT public.grl019_ofx_list('{}');", claims(oldSession)), /grl019_forbidden/);
+  await assert.rejects(auth("SELECT account FROM public.grl019_ofx_contas"), /permission denied/);
+
   const globalAttempts = await Promise.all(Array.from({ length: 36 }, (_, index) =>
     service(`SELECT public.grl019_begin_team_login('${generation}', 'unique-${index}');`)));
   assert.equal(globalAttempts.filter(Boolean).length, 33);
@@ -530,7 +595,7 @@ try {
   await assert.rejects(auth("SELECT public.grl019_catalog_page('');"), /grl019_forbidden/);
   await assert.rejects(service(`SELECT public.grl019_finish_team_login('${generation}', ${attempt}, '${user}', gen_random_uuid());`),
     /grl019_login_disabled/);
-  console.log("Postgres 17 isolado: migrations legadas e incremental, RLS, revogação, rate limit concorrente, cadastro consolidado, datas e volume financeiro em BRL e USD, estornos e concorrência aprovados.");
+  console.log("Postgres 17 isolado: migrations legadas e incremental, RLS, revogação, rate limit concorrente, cadastro consolidado, datas e volume financeiro em BRL e USD, estornos, concorrência e importação OFX de 988 lançamentos aprovados.");
 } finally {
   await docker(["stop", container]).catch(() => undefined);
 }

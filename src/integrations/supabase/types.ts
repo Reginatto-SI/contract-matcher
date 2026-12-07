@@ -181,6 +181,134 @@ export type Database = {
         }
         Relationships: []
       }
+      grl019_ofx_contas: {
+        Row: {
+          account: string
+          bank: string
+          company: string
+          company_scope: string
+          created_at: string
+          id: string
+        }
+        Insert: {
+          account: string
+          bank: string
+          company: string
+          company_scope: string
+          created_at?: string
+          id?: string
+        }
+        Update: {
+          account?: string
+          bank?: string
+          company?: string
+          company_scope?: string
+          created_at?: string
+          id?: string
+        }
+        Relationships: []
+      }
+      grl019_ofx_importacoes: {
+        Row: {
+          account_id: string
+          end_on: string
+          entry_count: number
+          fingerprint: string
+          id: string
+          imported_at: string
+          start_on: string
+        }
+        Insert: {
+          account_id: string
+          end_on: string
+          entry_count: number
+          fingerprint: string
+          id?: string
+          imported_at?: string
+          start_on: string
+        }
+        Update: {
+          account_id?: string
+          end_on?: string
+          entry_count?: number
+          fingerprint?: string
+          id?: string
+          imported_at?: string
+          start_on?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "grl019_ofx_importacoes_account_id_grl019_ofx_contas_id_fk"
+            columns: ["account_id"]
+            isOneToOne: false
+            referencedRelation: "grl019_ofx_contas"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      grl019_ofx_lancamentos: {
+        Row: {
+          account_id: string
+          cents: number
+          classified_at: string | null
+          fingerprint: string
+          fitid: string
+          id: string
+          import_id: string
+          memo: string
+          non_grain: boolean
+          posted_on: string
+          reference: string | null
+          review: string | null
+          type: string
+        }
+        Insert: {
+          account_id: string
+          cents: number
+          classified_at?: string | null
+          fingerprint: string
+          fitid: string
+          id?: string
+          import_id: string
+          memo: string
+          non_grain?: boolean
+          posted_on: string
+          reference?: string | null
+          review?: string | null
+          type: string
+        }
+        Update: {
+          account_id?: string
+          cents?: number
+          classified_at?: string | null
+          fingerprint?: string
+          fitid?: string
+          id?: string
+          import_id?: string
+          memo?: string
+          non_grain?: boolean
+          posted_on?: string
+          reference?: string | null
+          review?: string | null
+          type?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "grl019_ofx_lancamentos_account_id_grl019_ofx_contas_id_fk"
+            columns: ["account_id"]
+            isOneToOne: false
+            referencedRelation: "grl019_ofx_contas"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "grl019_ofx_lancamentos_import_id_grl019_ofx_importacoes_id_fk"
+            columns: ["import_id"]
+            isOneToOne: false
+            referencedRelation: "grl019_ofx_importacoes"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       grl019_pendencias: {
         Row: {
           company_code: string
@@ -303,6 +431,10 @@ export type Database = {
         Returns: undefined
       }
       grl019_is_team: { Args: Record<PropertyKey, never>; Returns: boolean }
+      grl019_ofx_context: { Args: { p_accounts: Json }; Returns: Json }
+      grl019_ofx_import: { Args: { p_statements: Json }; Returns: Json }
+      grl019_ofx_list: { Args: { p_filter: Json }; Returns: Json }
+      grl019_ofx_classify: { Args: { p_id: string; p_non_grain: boolean }; Returns: undefined }
       grl019_registrar_importacao:
         | {
             Args: {

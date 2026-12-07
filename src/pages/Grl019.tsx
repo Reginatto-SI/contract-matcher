@@ -5,6 +5,8 @@ import {
 } from "@/lib/grl019/history-store";
 import { AlertTriangle, CheckCircle2, Download, Eraser, FileSpreadsheet, ListChecks, Search, Unlink, X, type LucideIcon } from "lucide-react";
 import { AnalysisExitGuard } from "@/components/AnalysisExitGuard";
+import { BankStatement } from "@/components/grl019/BankStatement";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { BackToModules } from "@/components/ModuleNavigation";
 import { AdvancedFilterDialog } from "@/components/grl019/AdvancedFilterDialog";
 import { ColumnDialog } from "@/components/grl019/ColumnDialog";
@@ -60,6 +62,7 @@ function Kpi({ icon: Icon, label, value, tone }: { icon: LucideIcon; label: stri
 }
 
 export default function Grl019() {
+  const [tab, setTab] = useState("contracts");
   const [storedImport, setStoredImport] = useState<StoredImport | null>(null);
   const report = storedImport?.report ?? null;
   const [importOpen, setImportOpen] = useState(false);
@@ -422,13 +425,13 @@ export default function Grl019() {
   ].filter(({ value }) => !!value);
 
   return (
-    <div className="min-h-screen bg-background">
+    <Tabs value={tab} onValueChange={setTab} className="min-h-screen bg-background">
       <AnalysisExitGuard active={!!(importOpen || reference || ptaxText || selected.size || saving)} />
       <header className="border-b bg-card">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-x-6 gap-y-2 px-4 py-3 sm:px-6">
           <div className="min-w-0 flex-1 basis-[23rem]">
             <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Conciliação Bancária — GRL019</h1>
-            {report && storedImport ? (
+            {tab === "contracts" && (report && storedImport ? (
               <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
                 <FileSpreadsheet aria-hidden="true" className="size-3.5 shrink-0" />
                 <h2 className="min-w-0 max-w-full truncate font-medium text-foreground" title={report.arquivo}>{report.arquivo}</h2>
@@ -437,28 +440,40 @@ export default function Grl019() {
                   · {new Date(storedImport.importedAt).toLocaleString("pt-BR", { timeZone: "America/Cuiaba", dateStyle: "short", timeStyle: "short" })}
                 </time>
               </div>
-            ) : cloud === "loading" ? <p role="status" className="mt-1 text-xs text-muted-foreground">Carregando dados salvos…</p> : null}
+            ) : cloud === "loading" ? <p role="status" className="mt-1 text-xs text-muted-foreground">Carregando dados salvos…</p> : null)}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <BackToModules />
-            <SessionHistory history={history} disabled={cloud !== "ready" || saving} exporting={exporting}
-              onExport={exportReconciliations} onUndo={async (id) => {
-              try {
-                if (cloud !== "ready" || revision === null || exportingRef.current) return;
-                const { reversedAt, revision: nextRevision } = await reverseOnServer(id, revision);
-                setRevision(nextRevision);
-                setHistory((current) => current.map((payment) => payment.id === id ? { ...payment, reversedAt } : payment));
-                toast({ title: "Conciliação estornada", description: "O registro foi preservado e os saldos foram restituídos." });
-              } catch (error) {
-                if (cloudNeedsReload(error)) setCloud("error");
-                toast({ title: "Estorno não realizado", description: cloudErrorMessage(error), variant: "destructive" });
-              }
-            }} />
-            <ImportDialog open={importOpen} onOpenChange={setImportOpen} onImported={handleImport} disabled={cloud !== "ready" || exporting} />
+            {tab === "contracts" && <>
+              <SessionHistory history={history} disabled={cloud !== "ready" || saving} exporting={exporting}
+                onExport={exportReconciliations} onUndo={async (id) => {
+                try {
+                  if (cloud !== "ready" || revision === null || exportingRef.current) return;
+                  const { reversedAt, revision: nextRevision } = await reverseOnServer(id, revision);
+                  setRevision(nextRevision);
+                  setHistory((current) => current.map((payment) => payment.id === id ? { ...payment, reversedAt } : payment));
+                  toast({ title: "Conciliação estornada", description: "O registro foi preservado e os saldos foram restituídos." });
+                } catch (error) {
+                  if (cloudNeedsReload(error)) setCloud("error");
+                  toast({ title: "Estorno não realizado", description: cloudErrorMessage(error), variant: "destructive" });
+                }
+              }} />
+              <ImportDialog open={importOpen} onOpenChange={setImportOpen} onImported={handleImport} disabled={cloud !== "ready" || exporting} />
+            </>}
           </div>
+        </div>
+        <div className="mx-auto max-w-[1440px] px-4 pb-2 sm:px-6">
+          <TabsList aria-label="Áreas do GRL019">
+            <TabsTrigger value="contracts">Contratos</TabsTrigger>
+            <TabsTrigger value="bank">Extrato bancário</TabsTrigger>
+          </TabsList>
         </div>
       </header>
 
+      <TabsContent value="bank" className="mx-auto max-w-[1440px] px-4 py-3 sm:px-6">
+        {tab === "bank" && <BankStatement />}
+      </TabsContent>
+      <TabsContent value="contracts" forceMount className="data-[state=inactive]:hidden">
       <main className={cn("mx-auto max-w-[1440px] space-y-3 px-4 py-4 sm:px-6",
         selected.size > 0 && "pb-60 md:pb-40")}>
 
@@ -616,11 +631,12 @@ export default function Grl019() {
             imported={!!report} />
         </Card>
       </main>
-      {selected.size > 0 && <ReconciliationBar count={selected.size} received={referenciaCents}
+      {tab === "contracts" && selected.size > 0 && <ReconciliationBar count={selected.size} received={referenciaCents}
         payer={context?.payer ?? null} assigned={distribution.assignedCents} difference={distribution.differenceCents} issue={distribution.issue}
         canConfirm={distribution.canConfirm && validReceivedOn && cloud === "ready" && !exporting} busy={saving} onlySelected={onlySelected}
         onToggleSelected={() => { setShowSelected(!onlySelected); setPage(0); }}
         onClear={clearSelection} onConfirm={confirmReconciliation} />}
-    </div>
+      </TabsContent>
+    </Tabs>
   );
 }

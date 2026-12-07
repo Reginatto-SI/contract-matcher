@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
-  bigint, bigserial, boolean, check, index, integer, jsonb, pgPolicy, pgTable, text, timestamp, uuid,
+  bigint, bigserial, boolean, check, date as civilDate, index, integer, jsonb, pgPolicy, pgTable, text, timestamp, unique, uuid,
 } from "drizzle-orm/pg-core";
 
 // A migration SQL também contém funções, GRANTs e a transição de versões legadas.
@@ -109,4 +109,46 @@ export const grl019Preferences = pgTable("grl019_preferencias", {
   teamRead("Equipe le preferencias"),
   pgPolicy("Equipe cria preferencias", { for: "insert", to: "authenticated", withCheck: team }),
   pgPolicy("Equipe altera preferencias", { for: "update", to: "authenticated", using: team, withCheck: team }),
+]).enableRLS();
+
+export const grl019BankAccounts = pgTable("grl019_ofx_contas", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  bank: text("bank").notNull(),
+  account: text("account").notNull(),
+  companyScope: text("company_scope").notNull(),
+  company: text("company").notNull(),
+  createdAt: date("created_at").notNull().defaultNow(),
+}, (table) => [unique("grl019_ofx_conta_identity").on(table.bank, table.account)]).enableRLS();
+
+export const grl019BankImports = pgTable("grl019_ofx_importacoes", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  accountId: uuid("account_id").notNull().references(() => grl019BankAccounts.id),
+  startOn: civilDate("start_on").notNull(),
+  endOn: civilDate("end_on").notNull(),
+  fingerprint: text("fingerprint").notNull(),
+  entryCount: integer("entry_count").notNull(),
+  importedAt: date("imported_at").notNull().defaultNow(),
+}, (table) => [unique("grl019_ofx_import_identity").on(table.accountId, table.fingerprint)]).enableRLS();
+
+export const grl019BankEntries = pgTable("grl019_ofx_lancamentos", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  accountId: uuid("account_id").notNull().references(() => grl019BankAccounts.id),
+  importId: uuid("import_id").notNull().references(() => grl019BankImports.id),
+  fitid: text("fitid").notNull(),
+  fingerprint: text("fingerprint").notNull(),
+  postedOn: civilDate("posted_on").notNull(),
+  type: text("type").notNull(),
+  cents: bigint("cents", { mode: "number" }).notNull(),
+  memo: text("memo").notNull(),
+  reference: text("reference"),
+  review: text("review"),
+  nonGrain: boolean("non_grain").notNull().default(false),
+  classifiedAt: date("classified_at"),
+}, (table) => [
+  unique("grl019_ofx_lancamento_identity").on(table.accountId, table.fitid, table.fingerprint),
+  index("grl019_ofx_lancamento_importacao").on(table.importId),
+  index("grl019_ofx_lancamento_data").on(table.postedOn.desc(), table.id),
+  index("grl019_ofx_lancamento_referencia").on(table.accountId, table.reference, table.postedOn),
+  check("grl019_ofx_lancamento_valor", sql`${table.cents} <> 0 and abs(${table.cents}) <= 9007199254740991`),
+  check("grl019_ofx_lancamento_revisao", sql`${table.review} in ('conflict', 'unstable')`),
 ]).enableRLS();
