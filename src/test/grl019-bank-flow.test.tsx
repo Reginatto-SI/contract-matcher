@@ -223,8 +223,205 @@ it("calcula USD por parcela e bloqueia nova confirmação após uma revisão con
   fireEvent.click(screen.getByRole("button", { name: "Atualizar dados salvos" }));
   await waitFor(() => expect(action).toBeEnabled());
   fireEvent.click(action);
-  const discard = await screen.findByRole("alertdialog");
-  fireEvent.click(within(discard).getByRole("button", { name: "Manter rascunho" }));
+  const review = screen.getByRole("button", { name: "Conferir valores e saldos" });
+  expect(review).toBeEnabled();
   expect(screen.getByRole("textbox", { name: /PTAX do contrato 81003/ })).toHaveValue("5,20");
   expect(confirm).toBeDisabled();
+  fireEvent.click(review);
+  const dialog = await screen.findByRole("alertdialog", { name: "Conferir rascunho" });
+  expect(within(dialog).getByText(/PTAX 5,2000/)).toBeVisible();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Valores e saldos conferidos" }));
+  expect(confirm).toBeEnabled();
+  expect(api.confirm).toHaveBeenCalledTimes(1);
+}, 10_000);
+
+function startDraftLedger(credit: BankEntry, initial: Reconciliation[] = []) {
+  let revision = 40;
+  const latest = { ...workspaceReport, id: "piloto", importedAt: "2026-12-05T12:00:00Z" };
+  const rows = [...initial];
+  api.load.mockImplementation(async () => ({ rows: [...rows], latest, revision: String(revision), shared: [] }));
+  api.list.mockImplementation(async () => {
+    const usedCents = rows.reduce((sum, payment) => sum + (payment.bankLink && !payment.reversedAt ? payment.receivedCents : 0), 0);
+    return { rows: [{ ...credit, usedCents, availableCents: credit.cents - usedCents, status: usedCents ? "partial" : "pending" }], total: 1 };
+  });
+  api.confirm.mockImplementation(async (payment: Reconciliation, _id, _revision, receivedOn, entryId) => {
+    const confirmedAt = "2026-12-05T15:00:00Z";
+    const saved: Reconciliation = {
+      ...payment, confirmedAt, allocations: payment.allocations.map((item) => ({ ...item, receivedOn })),
+      ...(entryId && { bankLink: { entryId, bank: credit, origin: "ofx", linkedAt: confirmedAt } }),
+    };
+    rows.push(saved);
+    return { ...saved, revision: String(++revision) };
+  });
+  api.reverse.mockImplementation(async (id: string) => {
+    const reversedAt = "2026-12-06T15:01:00Z";
+    const index = rows.findIndex((payment) => payment.id === id);
+    rows[index] = { ...rows[index], reversedAt };
+    return { reversedAt, revision: String(++revision) };
+  });
+  return { latest };
+}
+
+const confirmButton = () => screen.getByRole("button", { name: "Confirmar conciliação" });
+const contractAmount = () => screen.getByRole("textbox", { name: /Valor a conciliar do contrato 81001/ });
+const creditRow = () => screen.findByRole("button", { name: /^Crédito em revisão de rascunho/ });
+
+function enterManualDraft(day: string) {
+  tab("Contratos");
+  fireEvent.change(screen.getByLabelText("Recebimento bancário"), { target: { value: day } });
+  fireEvent.change(screen.getByLabelText("Valor recebido (R$)"), { target: { value: "300,00" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: /Selecionar contrato 81001/ }));
+  fireEvent.change(contractAmount(), { target: { value: "290,00" } });
+  fireEvent.change(contractAmount(), { target: { value: "300,00" } });
+}
+
+async function chooseDraftCredit() {
+  tab("Conciliação");
+  const credit = await creditRow();
+  await waitFor(() => expect(credit).toBeEnabled());
+  fireEvent.click(credit);
+}
+
+async function enterBankDraft() {
+  await chooseDraftCredit();
+  await chooseTrading("Trading Campo Claro");
+  fireEvent.change(screen.getByLabelText("Valor a conciliar (R$)"), { target: { value: "300,00" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: /Selecionar contrato 81001/ }));
+  fireEvent.change(contractAmount(), { target: { value: "290,00" } });
+  fireEvent.change(contractAmount(), { target: { value: "300,00" } });
+}
+
+async function reviewDraft() {
+  fireEvent.click(screen.getByRole("button", { name: "Conferir valores e saldos" }));
+  return screen.findByRole("alertdialog", { name: "Conferir rascunho" });
+}
+
+it("preserva o manual entre abas e exige conferência após baixa OFX de possível mesmo recebimento", async () => {
+  const credit = workspaceCredit("duplo", "Crédito em revisão de rascunho", 90_000);
+  startDraftLedger(credit);
+  openModule();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Importar GRL019" })).toBeEnabled());
+  enterManualDraft(credit.postedOn);
+  expect(confirmButton()).toBeEnabled();
+  tab("Extrato completo");
+  tab("Contratos");
+  expect(confirmButton()).toBeEnabled();
+  expect(contractAmount()).toHaveValue("300,00");
+
+  await enterBankDraft();
+  fireEvent.click(confirmButton());
+  await waitFor(() => expect(api.confirm).toHaveBeenCalledTimes(1));
+  expect(api.confirm.mock.calls[0].slice(2, 5)).toEqual(["40", credit.postedOn, credit.id]);
+  tab("Contratos");
+  expect(contractAmount()).toHaveValue("300,00");
+  expect(confirmButton()).toBeDisabled();
+  fireEvent.click(confirmButton());
+  expect(api.confirm).toHaveBeenCalledTimes(1);
+
+  const firstReview = await reviewDraft();
+  expect(within(firstReview).getByText(/Pode ser um recebimento já registrado/)).toBeVisible();
+  expect(within(firstReview).getByText(/Saldo atual.*499\.700,00.*Após.*499\.400,00/)).toBeVisible();
+  fireEvent.click(within(firstReview).getByRole("button", { name: "Voltar ao rascunho" }));
+  expect(confirmButton()).toBeDisabled();
+
+  const secondReview = await reviewDraft();
+  fireEvent.click(within(secondReview).getByRole("button", { name: "Valores e saldos conferidos" }));
+  expect(confirmButton()).toBeEnabled();
+  expect(api.confirm).toHaveBeenCalledTimes(1);
+  fireEvent.click(confirmButton());
+  await waitFor(() => expect(api.confirm).toHaveBeenCalledTimes(2));
+  expect(api.confirm.mock.calls[1].slice(2, 6)).toEqual(["41", credit.postedOn, undefined, false]);
+}, 12_000);
+
+it("preserva o rascunho OFX após baixa manual e exige as conferências de recebimento distinto e de saldos", async () => {
+  const credit = workspaceCredit("inverso", "Crédito em revisão de rascunho", 90_000);
+  startDraftLedger(credit);
+  openModule();
+  await enterBankDraft();
+  tab("Extrato completo");
+  tab("Conciliação");
+  expect(confirmButton()).toBeEnabled();
+  expect(contractAmount()).toHaveValue("300,00");
+
+  enterManualDraft(credit.postedOn);
+  fireEvent.click(confirmButton());
+  await waitFor(() => expect(api.confirm).toHaveBeenCalledTimes(1));
+  tab("Conciliação");
+  expect(contractAmount()).toHaveValue("300,00");
+  expect(confirmButton()).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Conferir valores e saldos" })).toBeDisabled();
+
+  await chooseDraftCredit();
+  const bankCheck = await screen.findByRole("dialog", { name: "Confira a conciliação manual" });
+  fireEvent.click(within(bankCheck).getByRole("button", { name: "É outro recebimento" }));
+  expect(contractAmount()).toHaveValue("300,00");
+  expect(confirmButton()).toBeDisabled();
+  const review = await reviewDraft();
+  fireEvent.click(within(review).getByRole("button", { name: "Valores e saldos conferidos" }));
+  expect(confirmButton()).toBeEnabled();
+  fireEvent.click(confirmButton());
+  await waitFor(() => expect(api.confirm).toHaveBeenCalledTimes(2));
+  expect(api.confirm.mock.calls[1].slice(2, 6)).toEqual(["41", credit.postedOn, credit.id, true]);
+}, 12_000);
+
+it("mantém o valor manual digitado ao estornar e exige conferir o saldo restituído", async () => {
+  const credit = workspaceCredit("estorno", "Crédito em revisão de rascunho", 90_000);
+  const base = demoHistory[0].allocations[0];
+  const payment: Reconciliation = {
+    ...demoHistory[0], receivedCents: 30000,
+    allocations: [{ ...base, brlCents: 30000, units: 30000, receivedOn: credit.postedOn,
+      contract: { ...base.contract, key: workspaceReport.keys[0], contract: "81001", companyCode: "71",
+        company: credit.company, negotiatedCents: 50_000_000, linkedContract: "000981", trading: "Trading Campo Claro" } }],
+  };
+  startDraftLedger(credit, [payment]);
+  openModule();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Importar GRL019" })).toBeEnabled());
+  enterManualDraft(credit.postedOn);
+  expect(confirmButton()).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: /Histórico/ }));
+  const history = await screen.findByRole("dialog", { name: "Histórico de conciliações" });
+  fireEvent.click(within(history).getByRole("button", { name: "Estornar" }));
+  const reverse = await screen.findByRole("alertdialog", { name: "Estornar conciliação?" });
+  fireEvent.click(within(reverse).getByRole("button", { name: "Estornar conciliação" }));
+  await within(history).findByText(/Estornada em/);
+  fireEvent.click(within(history).getByRole("button", { name: "Close" }));
+  expect(contractAmount()).toHaveValue("300,00");
+  expect(confirmButton()).toBeDisabled();
+  const review = await reviewDraft();
+  expect(within(review).getByText(/Saldo atual.*500\.000,00.*Após.*499\.700,00/)).toBeVisible();
+  expect(within(review).queryByText(/Pode ser um recebimento já registrado/)).not.toBeInTheDocument();
+  fireEvent.click(within(review).getByRole("button", { name: "Valores e saldos conferidos" }));
+  expect(confirmButton()).toBeEnabled();
+  expect(api.confirm).not.toHaveBeenCalled();
+}, 10_000);
+
+it("ao recarregar o cadastro, conserva parcelas pela chave aprovada e mostra valores de contratos ausentes", async () => {
+  const credit = workspaceCredit("recarga", "Crédito em revisão de rascunho", 90_000);
+  const { latest } = startDraftLedger(credit);
+  openModule();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Importar GRL019" })).toBeEnabled());
+  enterManualDraft(credit.postedOn);
+
+  api.load.mockResolvedValue({ rows: [], latest: structuredClone({ ...latest, id: "reimportado" }), revision: "41", shared: [] });
+  tab("Conciliação");
+  const refresh = await screen.findByRole("button", { name: "Atualizar recebimentos" });
+  await waitFor(() => expect(refresh).toBeEnabled());
+  fireEvent.click(refresh);
+  await waitFor(() => expect(api.load).toHaveBeenCalledTimes(2));
+  tab("Contratos");
+  expect(contractAmount()).toHaveValue("300,00");
+  expect(confirmButton()).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Conferir valores e saldos" })).toBeEnabled();
+
+  api.load.mockResolvedValue({
+    rows: [], latest: { ...latest, keys: [null, ...latest.keys.slice(1)] }, revision: "42", shared: [],
+  });
+  tab("Conciliação");
+  await waitFor(() => expect(refresh).toBeEnabled());
+  fireEvent.click(refresh);
+  await waitFor(() => expect(api.load).toHaveBeenCalledTimes(3));
+  tab("Contratos");
+  expect(await screen.findByText(/MX 81001.*Valor informado 300,00/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Conferir valores e saldos" })).toBeDisabled();
+  expect(api.confirm).not.toHaveBeenCalled();
 }, 10_000);
