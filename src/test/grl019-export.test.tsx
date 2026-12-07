@@ -49,7 +49,7 @@ it("grava e lê uma única conciliação confirmada, com valores numéricos e id
   const xml = (name: string) => new TextDecoder().decode(zip.find(archive, name).content);
   expect(new Set(archive.FullPaths).size).toBe(archive.FullPaths.length);
   expect(xml("/xl/worksheets/sheet2.xml")).toContain('<pane ySplit="5" topLeftCell="A6"');
-  expect(xml("/xl/worksheets/sheet2.xml")).toContain('<autoFilter ref="A5:L7"/>');
+  expect(xml("/xl/worksheets/sheet2.xml")).toContain('<autoFilter ref="A5:Y7"/>');
   expect(xml("/xl/styles.xml")).toContain('fgColor rgb="FFDCE8F4"');
 });
 
@@ -65,6 +65,28 @@ it("exporta o contrato cliente textual gravado na confirmação após recarregar
   const detail = book.Sheets[book.SheetNames[1]];
   expect(detail.L6).toMatchObject({ t: "s", v: "000448" });
   expect(detail.L8?.v ?? "").toBe("");
+});
+
+it("exporta datas e a fração volumétrica do snapshot com saldo financeiro zero", () => {
+  const current = structuredClone(demoHistory[0]);
+  const allocation = current.allocations[0];
+  allocation.receivedOn = "2026-12-04";
+  allocation.terms = { weightKg: "600", sackPrice: "100", product: "Milho", issuedOn: "2026-10-17",
+    dueOn: "2026-12-15", erpPaidOn: "2026-12-06" };
+  allocation.volume = { version: 1, kg: { numerator: "600", denominator: "1" },
+    balanceKg: { numerator: "0", denominator: "1" }, issue: null };
+  allocation.financialBalanceUnits = 0;
+  const { book } = openWorkbook([current], [current.id]);
+  const detail = book.Sheets[book.SheetNames[1]];
+  expect(detail.M6.v).toBe("Milho");
+  expect(detail.O6.v).toBe("17/10/2026");
+  expect(detail.R6.v).toBe("04/12/2026");
+  expect(detail.S6.t).toBe("n");
+  expect(detail.U6).toMatchObject({ t: "n", v: 0.6, z: "0.000" });
+  expect(detail.W6.v).toBe(10);
+  expect(detail.Y6.v).toBe(0);
+  expect(detail.R7.v).toBe("—");
+  expect(detail.U7.v).toBe("Indisponível");
 });
 
 it("consolida parcelas BRL e USD, preserva PTAX anteriores e separa cooperativas e tradings", () => {

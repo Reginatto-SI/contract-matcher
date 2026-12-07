@@ -27,11 +27,12 @@ vi.mock("@/lib/grl019/history-store", () => ({
   },
   sessionIsValid: async () => true,
   verifyExportRevision: verifyExport,
-  confirmOnServer: async (payment: Omit<Reconciliation, "confirmedAt">) => {
+  confirmOnServer: async (payment: Omit<Reconciliation, "confirmedAt">, _id: string, _revision: string, receivedOn: string) => {
     if (cloud.failNext) { cloud.failNext = false; throw new Error("offline"); }
     const at = new Date(Date.UTC(2026, 0, 1, 0, 0, ++cloud.clock)).toISOString();
-    if (!cloud.history.some(({ id }) => id === payment.id)) cloud.history.push({ ...payment, confirmedAt: at } as never);
-    return { confirmedAt: at, allocations: payment.allocations, reversedAt: null, revision: String(cloud.clock + 1) };
+    const allocations = payment.allocations.map((item) => ({ ...item, receivedOn }));
+    if (!cloud.history.some(({ id }) => id === payment.id)) cloud.history.push({ ...payment, allocations, confirmedAt: at } as never);
+    return { confirmedAt: at, allocations, reversedAt: null, revision: String(cloud.clock + 1) };
   },
   reverseOnServer: async (id: string) => {
     const item = cloud.history.find((payment) => payment.id === id)!;
@@ -142,6 +143,25 @@ it("consulta referências herdadas e pendências do cadastro recarregado", async
   fireEvent.change(screen.getByLabelText("Contrato cliente"), { target: { value: "000448" } });
   fireEvent.click(screen.getByRole("button", { name: /Aplicar filtros/ }));
   expect(within(table).queryByRole("button", { name: /^Detalhes do contrato 103/ })).not.toBeInTheDocument();
+});
+
+it("prevê a tonelagem distribuída e envia a data bancária editada", async () => {
+  const file = spreadsheet("volume.xlsx", [...headers, "PESO CONTRATADO", "PREÇO UNIT. S/ICMS"],
+    [[...contract("600", 1000), ...Array(headers.length - contract("600", 1000).length).fill(null), 600, 100]]);
+  await renderModule();
+  submitImport(openImport(), file);
+  const checkbox = await screen.findByRole("checkbox", { name: /^Selecionar contrato 600/ });
+  fireEvent.change(screen.getByLabelText("Valor recebido (R$)"), { target: { value: "900,00" } });
+  fireEvent.click(checkbox);
+  expect(screen.getByText("0,540 t previstas")).toBeVisible();
+  const field = screen.getByLabelText("Recebimento bancário");
+  fireEvent.change(field, { target: { value: "" } });
+  const confirm = screen.getByRole("button", { name: "Confirmar conciliação" });
+  expect(confirm).toBeDisabled();
+  fireEvent.change(field, { target: { value: "2026-12-04" } });
+  fireEvent.click(confirm);
+  await waitFor(() => expect(cloud.history[0]).toMatchObject({ allocations: [{ receivedOn: "2026-12-04" }] }));
+  expect(screen.getByText("04/12/2026")).toBeVisible();
 });
 
 it("preserva 58 cabeçalhos e os valores originais em XLS e XLSX", async () => {

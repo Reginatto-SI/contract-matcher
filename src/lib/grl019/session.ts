@@ -1,3 +1,4 @@
+import type { AllocationVolume, ContractTerms } from "./volume";
 import { getCol } from "@/lib/parseXlsx";
 import type { Grl019Contrato, Moeda } from "./parse";
 import type { ReportColumn } from "./report";
@@ -25,6 +26,10 @@ export interface Allocation {
   /** Centavos para BRL, milionésimos de dólar para USD. */
   units: number;
   ptaxMicros: number | null;
+  receivedOn?: string;
+  terms?: ContractTerms;
+  volume?: AllocationVolume;
+  financialBalanceUnits?: number;
 }
 
 export interface Reconciliation {

@@ -68,8 +68,8 @@ const importReport = (id, previous, rev, rows, compact = false) => auth(`SELECT 
     for (const [key, pos] of Object.entries(saved.keys)) keys[pos] = key;
     return { ...saved, keys };
   });
-const confirm = (id, amount, lines, importId, rev) => auth(`SELECT public.grl019_confirmar(
-  ${literal(id)}, ${amount}, ${literal(lines)}::jsonb, ${literal(importId)}, ${literal(rev)});`).then(JSON.parse);
+const confirm = (id, amount, lines, importId, rev, receivedOn) => auth(`SELECT public.grl019_confirmar(
+  ${literal(id)}, ${amount}, ${literal(lines)}::jsonb, ${literal(importId)}, ${literal(rev)}${receivedOn === undefined ? "" : ", " + literal(receivedOn)});`).then(JSON.parse);
 const allocation = (key, cents, units = cents, ptaxMicros = null) => ({ key, brlCents: cents, units, ptaxMicros });
 const keyOf = (code, id) => JSON.stringify(["code", code, id]);
 
@@ -362,6 +362,91 @@ try {
   assert.ok(regularized.keys[0]);
   assert.equal((await scopePending()).length, 0);
 
+  const volumeRow = (mx, { weight = 600, price = 100, aj = 1000, currency = "R$" } = {}) => {
+    const row = contract(mx, { code: "71", company: "Cooperativa Volumétrica", aj, currency });
+    Object.assign(row.original, { "PESO CONTRATADO": weight, "PREÇO UNIT. S/ICMS": price, "DESC.ITEM": "Milho sintético",
+      "DATA EMISSÃO": "17/10/2026", "DATA VENCTO": "15/12/2026", "DATA PAGAMENTO": "06/12/2026" });
+    return row;
+  };
+  const legacyVolumeId = randomUUID();
+  const legacyVolumeImport = await importReport(legacyVolumeId,
+    await auth("SELECT public.grl019_data_revision()->>'importId';"), await revision(), [volumeRow("VOLUME-LEGADO")], true);
+  await confirm("volume-legado-anterior", 10000, [allocation(legacyVolumeImport.keys[0], 10000)], legacyVolumeId, legacyVolumeImport.revision);
+  const paymentCount = await sql("SELECT count(*) FROM public.grl019_conciliacoes;");
+  await sql(await readFile(new URL("../drizzle/migrations/0005_grl019_volume_datas.sql", import.meta.url), "utf8"), true);
+  assert.equal(await sql("SELECT count(*) FROM public.grl019_conciliacoes;"), paymentCount);
+  assert.equal(await sql("SELECT allocations->0 ? 'receivedOn' FROM public.grl019_conciliacoes WHERE id='legacy-payment';"), "f");
+  const kilograms = (volume) => Number(BigInt(volume.numerator) * 1_000_000n / BigInt(volume.denominator)) / 1_000_000;
+  const datedImport = randomUUID();
+  const dated = await importReport(datedImport, (await auth("SELECT public.grl019_data_revision()->>'importId';")), await revision(), [
+    volumeRow("VOLUME"), volumeRow("USD-VOL", { weight: 60, price: 100, aj: 100, currency: "US$" }),
+    volumeRow("RESIDUO", { weight: 100, price: 10, aj: 16.67 }),
+    volumeRow("SEM-PRECO", { price: "erro" }), volumeRow("DIVERGE", { weight: 601 }), volumeRow("VOLUME-LEGADO"),
+  ], true);
+  const [brlKey, usdKey, residualKey, invalidKey, divergenceKey, legacyVolumeKey] = dated.keys;
+  await assert.rejects(confirm("sem-data-nova", 100, [allocation(brlKey, 100)], datedImport, dated.revision), /permission denied/);
+  await assert.rejects(confirm("data-impossivel", 100, [allocation(brlKey, 100)], datedImport, dated.revision, "2026-02-30"),
+    /grl019_invalid_received_date/);
+  const brlPartial = await confirm("volume-parcial", 90000, [allocation(brlKey, 90000)], datedImport, dated.revision, "2026-12-04");
+  const part = brlPartial.allocations[0];
+  assert.equal(kilograms(part.volume.kg), 540);
+  assert.equal(kilograms(part.volume.balanceKg), 60);
+  assert.equal(part.financialBalanceUnits, 10000);
+  assert.equal(part.receivedOn, "2026-12-04");
+  assert.equal(part.terms.issuedOn, "2026-10-17");
+  assert.equal(part.terms.dueOn, "2026-12-15");
+  assert.equal(part.terms.erpPaidOn, "2026-12-06");
+  assert.equal(part.terms.product, "Milho sintético");
+  assert.ok(Number.isFinite(Date.parse(brlPartial.confirmedAt)));
+  assert.deepEqual(await confirm("volume-parcial", 90000, [allocation(brlKey, 90000)], datedImport, dated.revision, "2026-12-04"), brlPartial);
+  await assert.rejects(confirm("volume-parcial", 90000, [allocation(brlKey, 90000)], datedImport, dated.revision, "2026-12-05"),
+    /grl019_id_conflict/);
+  const mixedVolume = await confirm("volume-distribuido", 20000, [
+    allocation(brlKey, 10000), allocation(usdKey, 10000, 20_000_000, 5_000_000),
+  ], datedImport, await revision(), "2026-12-05");
+  const brlIntegral = mixedVolume.allocations.find(({ contract }) => contract.key === brlKey);
+  assert.equal(kilograms(brlIntegral.volume.kg), 60);
+  assert.equal(kilograms(brlIntegral.volume.balanceKg), 0);
+  const usdNext = await confirm("volume-usd-taxa-2", 8000, [allocation(usdKey, 8000, 20_000_000, 4_000_000)],
+    datedImport, await revision(), "2026-12-06");
+  assert.equal(kilograms(usdNext.allocations[0].volume.kg), 12);
+  assert.equal(kilograms(usdNext.allocations[0].volume.balanceKg), 36);
+  const residual = await confirm("volume-residuo-parcial", 1666, [allocation(residualKey, 1666)], datedImport, await revision(), "2026-12-07");
+  assert.equal(kilograms(residual.allocations[0].volume.kg), 99.96);
+  const residualDone = await confirm("volume-residuo-integral", 1, [allocation(residualKey, 1)], datedImport, await revision(), "2026-12-07");
+  assert.equal(kilograms(residualDone.allocations[0].volume.kg), 0.04);
+  assert.equal(kilograms(residualDone.allocations[0].volume.balanceKg), 0);
+  const invalid = await confirm("volume-invalido", 200, [allocation(invalidKey, 100), allocation(divergenceKey, 100)],
+    datedImport, await revision(), "2026-12-07");
+  assert.deepEqual(invalid.allocations.map(({ volume }) => volume.issue).sort(), ["basis", "divergence"]);
+  await auth(`SELECT public.grl019_estornar('volume-distribuido', ${literal(await revision())});`);
+  const restored = await confirm("volume-restaurado", 10000, [allocation(brlKey, 10000)], datedImport, await revision(), "2026-12-07");
+  assert.equal(kilograms(restored.allocations[0].volume.kg), 60);
+  assert.equal(kilograms(restored.allocations[0].volume.balanceKg), 0);
+  const knownAfterLegacy = await confirm("volume-após-legado", 10000, [allocation(legacyVolumeKey, 10000)],
+    datedImport, await revision(), "2026-12-07");
+  assert.equal(kilograms(knownAfterLegacy.allocations[0].volume.kg), 60);
+  assert.equal(knownAfterLegacy.allocations[0].volume.issue, "history");
+  assert.equal(knownAfterLegacy.allocations[0].volume.balanceKg, null);
+  const outerCoop = volumeRow("OUTRA-COOPERATIVA");
+  outerCoop.original["COD.EMPRESA"] = "72";
+  outerCoop.original.EMPRESA = "Cooperativa Isolada";
+  const otherVolumeId = randomUUID();
+  await importReport(otherVolumeId, datedImport, await revision(), [outerCoop]);
+  const archivedVolume = await confirm("volume-origem-arquivada", 5000, [allocation(usdKey, 5000, 10_000_000, 5_000_000)],
+    otherVolumeId, await revision(), "2026-12-07");
+  assert.equal(kilograms(archivedVolume.allocations[0].volume.kg), 6);
+  assert.equal(archivedVolume.allocations[0].terms.sackPrice, "100");
+  const changedVolumeId = randomUUID();
+  await importReport(changedVolumeId, otherVolumeId, await revision(), [
+    volumeRow("USD-VOL", { weight: 120, price: 50, aj: 100, currency: "US$" }),
+  ]);
+  const changedVolume = await confirm("volume-base-mudou", 5000, [allocation(usdKey, 5000, 10_000_000, 5_000_000)],
+    changedVolumeId, await revision(), "2026-12-07");
+  assert.equal(changedVolume.allocations[0].volume.issue, "changed");
+  assert.equal(changedVolume.allocations[0].volume.balanceKg, null);
+  assert.equal(await sql("SELECT allocations->0->'terms'->>'sackPrice' FROM public.grl019_conciliacoes WHERE id='volume-usd-taxa-2';"), "100");
+
   const globalAttempts = await Promise.all(Array.from({ length: 36 }, (_, index) =>
     service(`SELECT public.grl019_begin_team_login('${generation}', 'unique-${index}');`)));
   assert.equal(globalAttempts.filter(Boolean).length, 33);
@@ -374,7 +459,7 @@ try {
   await assert.rejects(auth("SELECT public.grl019_catalog_page('');"), /grl019_forbidden/);
   await assert.rejects(service(`SELECT public.grl019_finish_team_login('${generation}', ${attempt}, '${user}', gen_random_uuid());`),
     /grl019_login_disabled/);
-  console.log("Postgres 17 isolado: migrations legadas e incremental, RLS, revogação, rate limit concorrente, cadastro consolidado, referências, pendências, USD, estorno e concorrência aprovados.");
+  console.log("Postgres 17 isolado: migrations legadas e incremental, RLS, revogação, rate limit concorrente, cadastro consolidado, datas e volume financeiro em BRL e USD, estornos e concorrência aprovados.");
 } finally {
   await docker(["stop", container]).catch(() => undefined);
 }

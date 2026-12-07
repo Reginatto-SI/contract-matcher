@@ -1,3 +1,4 @@
+import { contractedKg, displayCivil, volumeNumber } from "./volume";
 import * as XLSX from "xlsx";
 import type { StoredImport } from "./history-store";
 import { PTAX_SCALE } from "./money";
@@ -134,7 +135,12 @@ function addToSummary(scopes: Map<string, Scope>, contract: ContractSnapshot, ce
   add(farmer, contract.key, cents);
 }
 
-function allocationRow(item: Allocation, farmer: string): Cell[] {
+function excelVolume(volume: Parameters<typeof volumeNumber>[0], unit: "t" | "sc" = "t"): Cell {
+  const value = volumeNumber(volume, unit);
+  return value === null ? "Indisponível" : { t: "n", v: value, z: "0.000" };
+}
+
+function allocationRow(item: Allocation, farmer: string, confirmedAt: string): Cell[] {
   const contract = item.contract;
   if (!contract.key || !contract.contract || (contract.currency !== "BRL" && contract.currency !== "USD")) {
     throw new Error("O histórico contém um contrato inválido.");
@@ -149,6 +155,13 @@ function allocationRow(item: Allocation, farmer: string): Cell[] {
     fixed(integer(contract.negotiatedCents), 100, isUsd ? usd : brl),
     isUsd ? fixed(integer(item.ptaxMicros), PTAX_SCALE, rateFormat) : null,
     fixed(units, isUsd ? PTAX_SCALE : 100, isUsd ? usdExact : brl), fixed(cents, 100, brl), "Confirmada", contract.clientContract ?? null,
+    item.terms?.product ?? "Indisponível", item.terms?.sackPrice ?? "Indisponível",
+    displayCivil(item.terms?.issuedOn), displayCivil(item.terms?.dueOn), displayCivil(item.terms?.erpPaidOn), displayCivil(item.receivedOn),
+    { t: "n", v: localClock(new Date(confirmedAt)).serial, z: dateFormat },
+    excelVolume(contractedKg(item.terms)), excelVolume(item.volume?.kg), excelVolume(item.volume?.balanceKg),
+    excelVolume(item.volume?.kg, "sc"), excelVolume(item.volume?.balanceKg, "sc"),
+    item.financialBalanceUnits === undefined ? "Indisponível"
+      : fixed(item.financialBalanceUnits === 0 ? 0n : integer(item.financialBalanceUnits), isUsd ? PTAX_SCALE : 100, isUsd ? usdExact : brl),
   ];
 }
 
@@ -193,7 +206,7 @@ export function buildGrl019Excel(history: readonly Reconciliation[], selection: 
       const identity = farmerIdentity(item.contract);
       const reportName = lookUpName(item.contract, identity);
       detailHasReportNames ||= !!reportName;
-      detail.push(allocationRow(item, identity.name || (reportName ? `${reportName} *` : identity.fallback)));
+      detail.push(allocationRow(item, identity.name || (reportName ? `${reportName} *` : identity.fallback), payment.confirmedAt));
       const cents = integer(item.brlCents);
       received += cents;
       add(total, item.contract.key, cents);
@@ -224,9 +237,12 @@ export function buildGrl019Excel(history: readonly Reconciliation[], selection: 
   const contracts = sheet("GRL019 — Detalhamento dos contratos", generated.serial,
     ["Cooperativa", "Trading / Cliente", "Agricultor", "Contrato MX",
       "Contrato vinculado", "Moeda", "Valor original negociado (AJ)", "PTAX utilizada", "Conciliado na moeda contratual",
-      "Bruto conciliado (R$)", "Situação da conciliação", "Contrato cliente"],
+      "Bruto conciliado (R$)", "Situação da conciliação", "Contrato cliente", "Produto", "Preço por saca (moeda contratual)",
+      "Data do contrato", "Vencimento", "Pagamento no ERP", "Recebimento bancário", "Conciliação (Cuiabá)",
+      "Volume contratado (t)", "Volume da parcela (t)", "Saldo volumétrico na confirmação (t)",
+      "Volume da parcela (sc)", "Saldo volumétrico na confirmação (sc)", "Saldo financeiro na confirmação (moeda contratual)"],
     detail, [["Total geral", null, null, null, null, null, null, null, null, grandTotal]],
-    [31, 31, 28, 19, 21, 12, 33, 19, 36, 26, 26, 22], detailHasReportNames);
+    [31, 31, 28, 19, 21, 12, 33, 19, 36, 26, 26, 22, 23, 33, 18, 17, 21, 23, 24, 23, 23, 38, 23, 38, 51], detailHasReportNames);
 
   const book = XLSX.utils.book_new();
   book.Props = { Title: "GRL019 — Conciliações", CreatedDate: date };

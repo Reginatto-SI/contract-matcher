@@ -277,6 +277,17 @@ export type Database = {
             }
             Returns: Json
           }
+        | {
+            Args: {
+              p_allocations: Json
+              p_id: string
+              p_import_id: string
+              p_received_cents: number
+              p_received_on: string
+              p_revision: string
+            }
+            Returns: Json
+          }
       grl019_catalog_page: { Args: { p_after: string }; Returns: Json }
       grl019_data_revision: { Args: Record<PropertyKey, never>; Returns: Json }
       grl019_estornar:
