@@ -65,9 +65,21 @@ O Excel mantém resumo por agricultor e parcelas por contrato. Quando a seleçã
 
 ### Retomada do projeto — estado em 07/12/2026
 
-As fases 06–09 previstas estão implementadas e integradas à `main`. Para uma nova sessão de trabalho, consultar a versão vigente deste README, [AGENTS.md](AGENTS.md) e PRD-06, seção 13 (regras atuais do GRL019); as seções anteriores do PRD registram a evolução histórica. O código e as migrations versionadas complementam a documentação. Para GRL053, consultar seus PRDs e layouts próprios, sem aplicar as regras financeiras do GRL019.
+As fases 06–09 estão implementadas e integradas à `main`. A Fase 10 foi aprovada como nova evolução da experiência de conciliação, ainda não implementada. Para uma nova sessão de trabalho, consultar a versão vigente deste README, [AGENTS.md](AGENTS.md), [roadmap.md](roadmap.md) e PRD-06: seção 13 (base implementada do GRL019) e seção 14 (requisitos da central assistida); as seções 1–12 registram a evolução histórica. O código e as migrations versionadas complementam a documentação. Para GRL053, consultar seus PRDs e layouts próprios, sem aplicar as regras financeiras do GRL019.
 
-O responsável confirmou as estruturas do banco até 0010 por diagnósticos de leitura e relatou homologação das fases 06 e 07 e importação real na fase 08. Esses registros não constituem auditoria independente do histórico de migrations, nem homologação integral da fase 09. Não reaplicar migrations confirmadas sem verificar o estado efetivamente aplicado. Ainda faltam a homologação operacional da conciliação integrada no Preview, a conferência do Excel pelo financeiro e a estabilidade do FITID em extratos reais sobrepostos da mesma conta. Não iniciar novas funcionalidades por padrão: concluir a homologação e tratar apenas impedimentos comprovados.
+O responsável confirmou as estruturas do banco até 0010 por diagnósticos de leitura e relatou homologação das fases 06 e 07 e importação real na fase 08. Esses registros não constituem auditoria independente do histórico de migrations, nem homologação integral da fase 09. Não reaplicar migrations confirmadas sem verificar o estado efetivamente aplicado. Ainda faltam a homologação operacional da conciliação integrada no Preview, a conferência do Excel pelo financeiro e a estabilidade do FITID em extratos reais sobrepostos da mesma conta. O responsável autorizou a evolução específica da Fase 10. As pendências da Fase 09 continuam registradas; validar suas regressões no contexto da Fase 10.1 antes de avançar para 10.2, sem declarar homologação que não ocorreu.
+
+### Próxima evolução — Fase 10: Central de conciliação assistida
+
+O objetivo aprovado é substituir a alternância entre abas durante a operação por uma estação de trabalho dedicada, com recebimentos à esquerda, contratos elegíveis à direita, edição de parcelas na tabela e detalhes completos em drawer. As abas Contratos (consulta e operação manual) e Extrato completo (consulta e administração bancária) continuam disponíveis. A confirmação permanece humana; correspondência matemática não comprova identidade comercial. Preservar os motores financeiro e volumétrico, histórico, estornos, exportação, permissões e migrations 0000–0010.
+
+| Etapa | Escopo aprovado para desenvolvimento | Situação |
+| --- | --- | --- |
+| 10.1 | Tela piloto integrada, seleção manual da trading, filtro de elegibilidade, detalhes, distribuição e cálculos existentes | Liberada para implementação; aprovação operacional no Preview antes da 10.2 |
+| 10.2 | Identificação determinística de pagadores e associações persistentes validadas | Planejada; padrões reais e identidade a validar |
+| 10.3 | Sugestões de correspondência exata e combinada, parciais e alternativas ambíguas | Planejada; depende da 10.2 homologada |
+
+Ver [PRD-06, seção 14](docs/PRD/PRD-06%20%E2%80%94%20Concilia%C3%A7%C3%A3o%20Banc%C3%A1ria%20GRL019%20%28V1%29.md#14-fase-10--central-de-conciliação-assistida) e [roadmap.md](roadmap.md). Nenhuma nova regra de PTAX automática está homologada: usar taxa negociada informada por parcela e manter o cálculo existente. Uma taxa implícita só poderá ser avaliada quando houver evidência independente do montante USD liquidado.
 
 ## 2. Fluxo da Aplicação — GRL053
 
