@@ -34,6 +34,21 @@ No GRL019, **Histórico** e **Importar GRL019** ficam no cabeçalho. Combine **T
 
 A Central e o GRL053 têm acesso direto. O GRL019 pede apenas a senha única da equipe, validada no servidor. O procedimento de rotação da Fase 3 revoga a geração anterior antes de um novo login. A migration incremental e a atualização de `team-login` ainda precisam ser aplicadas e homologadas no Lovable Cloud conforme o PRD-06.
 
+### Evolução planejada do GRL019 (07/12/2026)
+
+O [PRD-06, seção 13](docs/PRD/PRD-06%20%E2%80%94%20Concilia%C3%A7%C3%A3o%20Banc%C3%A1ria%20GRL019%20%28V1%29.md#13-evolução-homologada-em-requisitos--07122026-fases-0609) consolida os requisitos confirmados para evolução incremental, ainda não implementados:
+
+| Fase | Escopo |
+| --- | --- |
+| 06 | Layout GRL019 com CONTRATO CLIENTE, cooperativa visível e gestão acumulada de contratos de múltiplas cooperativas |
+| 07 | Conciliação financeira/volumétrica (sacas de 60 kg, preço unitário na moeda do contrato), datas de recebimento e confirmação, histórico e Excel |
+| 08 | Importação OFX, contas por cooperativa, lançamentos normalizados e prevenção de duplicidades |
+| 09 | Conciliação humana assistida por extrato, distribuição, estornos e exportação integrada |
+
+Preservar a interface operacional compacta, os históricos, a segurança e as regras financeiras vigentes, inclusive PTAX por parcela. Cada fase deve ser implementada e homologada separadamente. O GRL053 permanece inalterado. A pendência documentada da migration 0002 e de `team-login` deve ser verificada antes de evoluir a persistência. Amostras OFX serão necessárias na Fase 08; nenhuma amostra real com dados pessoais deve ser adicionada ao repositório.
+
+---
+
 ## 2. Fluxo da Aplicação — GRL053
 
 ```text
