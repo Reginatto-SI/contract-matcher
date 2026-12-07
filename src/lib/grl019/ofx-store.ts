@@ -56,20 +56,70 @@ export interface BankEntry extends BankReference {
   status: keyof typeof bankSituations;
 }
 
-export type FiscalPayer = { status: "identified"; name: string; clifor: string; contractKeys: string[] }
-  | { status: "unidentified" | "ambiguous" };
+export interface FiscalTarget {
+  cnpj: string;
+  clifor: string;
+  tradingRef: string;
+  name: string;
+  contractKeys: string[];
+  linkableShipments: Record<string, string>;
+}
 
-export async function identifyFiscalPayer(entryId: string, revision: string, signal: AbortSignal): Promise<FiscalPayer> {
-  const { data, error } = await supabase.rpc("grl019_ofx_payer", { p_entry_id: entryId, p_revision: revision }).abortSignal(signal);
-  if (error) throw error;
-  if (data && typeof data === "object" && !Array.isArray(data)) {
-    if (data.status === "unidentified" || data.status === "ambiguous") return { status: data.status };
-    if (data.status === "identified" && typeof data.name === "string" && typeof data.clifor === "string" &&
-      Array.isArray(data.contractKeys) && data.contractKeys.every((key): key is string => typeof key === "string")) {
-      return { status: "identified", name: data.name, clifor: data.clifor, contractKeys: data.contractKeys };
+export type FiscalPayer = (FiscalTarget & { status: "identified"; payerCnpj: string; basis: "exact" | "association" })
+  | { status: "review"; payerCnpj: string; options: FiscalTarget[] }
+  | { status: "unidentified" | "ambiguous"; payerCnpj?: string };
+
+const isContractKeyList = (value: Json | undefined): value is string[] =>
+  Array.isArray(value) && value.every((key) => typeof key === "string");
+const isShipmentMap = (value: Json | undefined): value is Record<string, string> =>
+  !!value && typeof value === "object" && !Array.isArray(value) && Object.values(value).every((shipment) => typeof shipment === "string");
+
+function fiscalTarget(value: Json | undefined): FiscalTarget {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const { cnpj, clifor, tradingRef, name, contractKeys, linkableShipments } = value;
+    if (typeof cnpj === "string" && typeof clifor === "string" && typeof tradingRef === "string" && typeof name === "string"
+      && isContractKeyList(contractKeys) && isShipmentMap(linkableShipments)) {
+      return { cnpj, clifor, tradingRef, name, contractKeys, linkableShipments };
     }
   }
   throw new Error("grl019_history_incomplete");
+}
+
+export async function identifyFiscalPayer(entryId: string, revision: string, signal: AbortSignal, document?: string): Promise<FiscalPayer> {
+  const { data, error } = await supabase.rpc("grl019_ofx_payer", {
+    p_entry_id: entryId, p_revision: revision, ...(document && { p_document: document }),
+  }).abortSignal(signal);
+  if (error) throw error;
+  if (data && typeof data === "object" && !Array.isArray(data)) {
+    const { status, basis, options } = data;
+    const payerCnpj = typeof data.payerCnpj === "string" ? data.payerCnpj : undefined;
+    if (status === "unidentified" || status === "ambiguous") return { status, payerCnpj };
+    if (status === "identified" && payerCnpj && (basis === "exact" || basis === "association")) {
+      return { ...fiscalTarget(data), status, payerCnpj, basis };
+    }
+    if (status === "review" && payerCnpj && Array.isArray(options)) {
+      return { status, payerCnpj, options: options.map(fiscalTarget) };
+    }
+  }
+  throw new Error("grl019_history_incomplete");
+}
+
+export async function validateFiscalPayer(entryId: string, revision: string, document: string | null, target: FiscalTarget) {
+  const { data, error } = await supabase.rpc("grl019_ofx_validate_payer", {
+    p_entry_id: entryId, p_revision: revision, p_document: document, p_contractor: target.cnpj,
+    p_clifor: target.clifor, p_trading: target.tradingRef, p_reviewed: true,
+  });
+  if (error) throw error;
+  if (typeof data !== "string" || !/^\d+$/.test(data)) throw new Error("grl019_history_incomplete");
+  return data;
+}
+
+export function commercialManualCandidates(payments: readonly Reconciliation[], payer: FiscalTarget | null) {
+  if (!payer) return [];
+  const normalized = (value: string | null | undefined) => value?.normalize("NFC").trim().replace(/\s+/g, " ").toUpperCase() ?? "";
+  return payments.filter(({ allocations }) => allocations.every(({ contract }) =>
+    normalized(contract.trading) === payer.tradingRef
+    && payer.linkableShipments[contract.key] === normalized(contract.linkedContract).replace(/^0+(?=\d+$)/, "")));
 }
 
 export function bankCompanyLabel({ company, scope }: Pick<BankReference, "company" | "scope">) {

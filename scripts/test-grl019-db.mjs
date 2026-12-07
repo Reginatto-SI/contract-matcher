@@ -1055,23 +1055,175 @@ try {
   assert.equal(await sql("SELECT allocations FROM public.grl019_conciliacoes WHERE id = 'ref-active-manual';"), manualSnapshots);
   assert.equal(await auth("SELECT grl019_ofx_vinculos FROM public.grl019_ofx_vinculos WHERE reconciliation_id = 'ref-active-manual';"), bankHistoryBefore);
 
+  await sql(await readFile(new URL("../drizzle/migrations/0013_grl019_seguranca_comercial.sql", import.meta.url), "utf8"), true);
+  assert.equal(await auth("SELECT public.grl019_data_revision()->>'ofxCommercialGuard';"), "true");
+  await assert.rejects(auth("SELECT count(*) FROM public.grl019_ofx_validacoes_comerciais;"), /permission denied/);
+  await assert.rejects(auth("SELECT grl019_private.commercial_targets('code:71', '00000000000000');"), /permission denied/);
+
+  const headOffice = cnpj("000645610001");
+  const localOffice = cnpj("000645610002");
+  const multiPayer = cnpj("000645620001");
+  const multiBranchA = cnpj("000645620002");
+  const multiBranchB = cnpj("000645620003");
+  const differentDocument = cnpj("000645630001");
+  const office = fiscalRow("COM-A", "011", "910", "041", "Trading Alfa");
+  const unrelated = fiscalRow("COM-B", "012", "911", "042", "Trading Beta");
+  const multiA = fiscalRow("COM-C", "013", "912", "043", "Trading Gama");
+  const multiB = fiscalRow("COM-D", "014", "913", "044", "Trading Gama");
+  const scopeOther = fiscalRow("COM-A", "015", "910", "041", "Trading Alfa", "72");
+  const officeProof = shipment(office, "041", "Trading Alfa", localOffice);
+  let commercialId = randomUUID();
+  await auth(fiscalImportSql(commercialId, revalidatedFiscalId, await revision(), [office, unrelated, multiA, multiB, scopeOther], [
+    officeProof, shipment(unrelated, "042", "Trading Beta", differentDocument),
+    shipment(multiA, "043", "Trading Gama", multiBranchA), shipment(multiB, "044", "Trading Gama", multiBranchB),
+    shipment(scopeOther, "041", "Trading Alfa", localOffice),
+  ]));
+  await ofxImport([
+    bankFile(accountsOfx[0], [
+      rowOfx("commercial-exact", 500, { memo: exactTedMemo("-", localOffice) }),
+      rowOfx("commercial-head", 510, { memo: exactTedMemo("-", headOffice) }),
+      rowOfx("commercial-repeat", 520, { memo: pixMemo(headOffice) }),
+      rowOfx("commercial-multi", 530, { memo: exactTedMemo("-", multiPayer) }),
+      rowOfx("commercial-multi-next", 540, { memo: pixMemo(multiPayer) }),
+      rowOfx("commercial-proof", 550, { memo: "CRÉDITO BANCÁRIO" }),
+    ]),
+    bankFile(accountsOfx[8], [rowOfx("commercial-second-scope", 560, { memo: exactTedMemo("-", headOffice) })]),
+  ]);
+  const [exactCredit, headCredit, repeatCredit, multiCredit, nextMultiCredit, proofCredit, secondScopeCredit] =
+    await Promise.all(["exact", "head", "repeat", "multi", "multi-next", "proof", "second-scope"].map((tag) => bankRow(`commercial-${tag}`)));
+  const officeKey = keyOf("71", "COM-A");
+  const unrelatedKey = keyOf("71", "COM-B");
+  const validateSql = (entry, rev, contractor, clifor, trading, document = null, reviewed = true) =>
+    `SELECT public.grl019_ofx_validate_payer(${literal(entry.id)}, ${literal(rev)}, ${literal(document)},
+      ${literal(contractor)}, ${literal(clifor)}, ${literal(trading)}, ${reviewed});`;
+  const validate = async (entry, contractor = localOffice, clifor = "041", trading = "041 - TRADING ALFA", document = null) =>
+    auth(validateSql(entry, await revision(), contractor, clifor, trading, document));
+  const checkBank = async (id, credit, key = officeKey, distinct = true, rev) => JSON.parse(await auth(
+    `SELECT public.grl019_confirmar(${literal(id)}, 100, ${literal([allocation(key, 100)])}::jsonb,
+      ${literal(commercialId)}, ${literal(rev ?? await revision())}, ${literal(statementDay)}, ${literal(credit.id)}, ${distinct});`));
+
+  const exactPayer = await payer(exactCredit.id);
+  assert.equal(exactPayer.basis, "exact");
+  assert.deepEqual(exactPayer.contractKeys, [officeKey]);
+  await assert.rejects(checkBank("commercial-wrong-trading", exactCredit, unrelatedKey), /grl019_ofx_commercial/);
+  await assert.rejects(checkBank("commercial-wrong-scope", exactCredit, keyOf("72", "COM-A")), /grl019_ofx_scope/);
+  const exactRevision = await revision();
+  const exactPayment = await checkBank("commercial-exact-payment", exactCredit, officeKey, true, exactRevision);
+  assert.deepEqual(await checkBank("commercial-exact-payment", exactCredit, officeKey, true, exactRevision), exactPayment);
+  await reverse("commercial-exact-payment");
+  assert.equal((await bankRow("commercial-exact")).availableCents, exactCredit.cents);
+
+  const pendingPayer = await payer(headCredit.id);
+  assert.equal(pendingPayer.status, "review");
+  assert.deepEqual(pendingPayer.options.map(({ cnpj, contractKeys }) => [cnpj, contractKeys]), [[localOffice, [officeKey]]]);
+  await assert.rejects(checkBank("commercial-unreviewed", headCredit), /grl019_ofx_commercial/);
+  await assert.rejects(validate(headCredit, differentDocument, "042", "042 - TRADING BETA"), /grl019_ofx_commercial/);
+  await assert.rejects(validate(headCredit, localOffice, "041", "041 - TRADING ALFA", localOffice), /grl019_ofx_commercial/);
+  const preValidation = await revision();
+  await assert.rejects(auth(validateSql(headCredit, preValidation, localOffice, "041", "041 - TRADING ALFA", null, false)),
+    /grl019_ofx_commercial/);
+  const approvedRevision = await validate(headCredit);
+  assert.equal(await validate(headCredit), approvedRevision);
+  await assert.rejects(auth(payerSql(headCredit.id, preValidation)), /grl019_history_changed/);
+  assert.equal((await payer(headCredit.id)).basis, "association");
+  assert.equal((await payer(repeatCredit.id)).basis, "association");
+  assert.equal((await payer(secondScopeCredit.id)).status, "review");
+  await assert.rejects(checkBank("commercial-scope-association", secondScopeCredit, keyOf("72", "COM-A")), /grl019_ofx_commercial/);
+
+  const alternatives = await payer(multiCredit.id);
+  assert.deepEqual(alternatives.options.map(({ cnpj, clifor }) => [cnpj, clifor]), [[multiBranchA, "043"], [multiBranchB, "044"]]);
+  await validate(multiCredit, multiBranchB, "044", "044 - TRADING GAMA");
+  assert.deepEqual((await payer(multiCredit.id)).contractKeys, [keyOf("71", "COM-D")]);
+  assert.equal((await payer(nextMultiCredit.id)).status, "review");
+  await assert.rejects(checkBank("commercial-other-establishment", multiCredit, keyOf("71", "COM-C")), /grl019_ofx_commercial/);
+  await checkBank("commercial-multi-partial", multiCredit, keyOf("71", "COM-D"));
+  await assert.rejects(validate(multiCredit, multiBranchA, "043", "043 - TRADING GAMA"), /grl019_ofx_commercial/);
+  const commercialRaceRevision = await revision();
+  const commercialRace = await Promise.allSettled([
+    auth(validateSql(nextMultiCredit, commercialRaceRevision, multiBranchA, "043", "043 - TRADING GAMA")),
+    auth(validateSql(nextMultiCredit, commercialRaceRevision, multiBranchB, "044", "044 - TRADING GAMA")),
+  ]);
+  assert.equal(commercialRace.filter(({ status }) => status === "fulfilled").length, 1);
+  assert.match(commercialRace.find(({ status }) => status === "rejected").reason.message, /grl019_history_changed/);
+  assert.equal((await payer(nextMultiCredit.id)).contractKeys.length, 1);
+
+  assert.deepEqual(await payer(proofCredit.id), { status: "unidentified" });
+  assert.equal((await payer((await bankRow("fiscal-ted-hifen-invalido")).id)).status, "ambiguous");
+  assert.equal((await payer((await bankRow("fiscal-ted-hifen-ambiguo")).id)).status, "ambiguous");
+  assert.equal((await payer(hyphenTed.id)).status, "ambiguous");
+  await assert.rejects(checkBank("commercial-unknown", proofCredit), /grl019_ofx_commercial/);
+  await assert.rejects(validate(proofCredit, localOffice, "041", "041 - TRADING ALFA", invalidDocument), /grl019_ofx_document/);
+  const proofPreview = JSON.parse(await auth(`SELECT public.grl019_ofx_payer(${literal(proofCredit.id)},
+    ${literal(await revision())}, ${literal(headOffice)});`));
+  assert.equal(proofPreview.status, "review");
+  assert.equal((await payer(proofCredit.id)).status, "unidentified");
+  await validate(proofCredit, localOffice, "041", "041 - TRADING ALFA", headOffice);
+  assert.equal((await payer(proofCredit.id)).basis, "association");
+
+  const manualTradeB = await confirm("commercial-manual-beta", 200, [allocation(unrelatedKey, 200)], commercialId, await revision(), statementDay);
+  await assert.rejects(linkManual("commercial-manual-beta", headCredit), /grl019_ofx_commercial/);
+  const manualTradeA = await confirm("commercial-manual-alpha", 200, [allocation(officeKey, 200)], commercialId, await revision(), statementDay);
+  await assert.rejects(checkBank("commercial-unchecked-duplicate", headCredit, officeKey, false), /grl019_ofx_manual_review/);
+  const manualLinkRevision = await revision();
+  const linkedTradeA = await linkManual("commercial-manual-alpha", headCredit, manualLinkRevision);
+  assert.deepEqual(await linkManual("commercial-manual-alpha", headCredit, manualLinkRevision), linkedTradeA);
+  assert.equal((await bankRow("commercial-head")).usedCents, 200);
+  const usedBeforeConflict = await checkBank("commercial-root-payment", repeatCredit);
+  assert.equal(usedBeforeConflict.allocations[0].financialBalanceUnits, manualTradeA.allocations[0].financialBalanceUnits - 100);
+
+  const commercialConflictId = randomUUID();
+  await auth(fiscalImportSql(commercialConflictId, commercialId, await revision(), [unrelated], [
+    { ...officeProof, "CLIFOR CONTR. VINCULADO": "Produtor divergente" },
+  ]));
+  commercialId = commercialConflictId;
+  assert.equal(await sql(`SELECT review FROM public.grl019_ofx_validacoes_comerciais WHERE entry_id = ${literal(headCredit.id)};`), "t");
+  assert.equal((await payer(headCredit.id)).status, "ambiguous");
+  assert.equal((await payer(proofCredit.id)).status, "ambiguous");
+  assert.equal((await payer(secondScopeCredit.id)).status, "review");
+  await assert.rejects(checkBank("commercial-invalidated", repeatCredit), /grl019_ofx_commercial/);
+  assert.equal((await bankRow("commercial-repeat")).usedCents, 100);
+  for (const [id, expected] of [["commercial-manual-alpha", manualTradeA], ["commercial-manual-beta", manualTradeB],
+    ["commercial-root-payment", usedBeforeConflict], ["commercial-exact-payment", exactPayment]]) {
+    assert.deepEqual(JSON.parse(await sql(`SELECT allocations FROM public.grl019_conciliacoes WHERE id = ${literal(id)};`)), expected.allocations);
+  }
+  await reverse("commercial-manual-alpha");
+  assert.equal((await bankRow("commercial-head")).availableCents, headCredit.cents);
+  const restoredId = randomUUID();
+  await auth(fiscalImportSql(restoredId, commercialId, await revision(), [office], [officeProof]));
+  commercialId = restoredId;
+  assert.equal((await payer(headCredit.id)).status, "review");
+  assert.equal((await payer(repeatCredit.id)).status, "review");
+  await validate(headCredit);
+  assert.equal((await payer(repeatCredit.id)).basis, "association");
+  assert.equal(await sql(`SELECT count(*) FROM public.grl019_ofx_validacoes_comerciais WHERE entry_id = ${literal(headCredit.id)};`), "1");
+  const receiptOnlyConflict = randomUUID();
+  await auth(fiscalImportSql(receiptOnlyConflict, commercialId, await revision(), [
+    { ...office, original: { ...office.original, "CLIFOR CONTR. VINCULADO": "042 - Trading Beta" } },
+  ], []));
+  commercialId = receiptOnlyConflict;
+  assert.equal((await payer(headCredit.id)).status, "ambiguous");
+  assert.equal(await sql(`SELECT review FROM public.grl019_ofx_validacoes_comerciais WHERE entry_id = ${literal(headCredit.id)};`), "t");
+  assert.equal((await payer(secondScopeCredit.id)).status, "review");
+  assert.equal(await auth("SELECT grl019_ofx_vinculos FROM public.grl019_ofx_vinculos WHERE reconciliation_id = 'ref-active-manual';"), bankHistoryBefore);
+
   const globalAttempts = await Promise.all(Array.from({ length: 36 }, (_, index) =>
     service(`SELECT public.grl019_begin_team_login('${generation}', 'unique-${index}');`)));
   assert.equal(globalAttempts.filter(Boolean).length, 33);
   // A rotação só confirma após as escritas bancárias e financeiras entrarem na fila.
   const rotationRev = await revision();
   const rotation = service(`BEGIN; SELECT public.grl019_rotate_team_sessions('${nextGeneration}');
-    ${queuedWrites(5)} COMMIT;`);
+    ${queuedWrites(6)} COMMIT;`);
   await waitForGrantedLock();
-  const [rotateResult, deniedImport, deniedClassify, deniedConfirmation, deniedLink, deniedFiscalImport] = await Promise.allSettled([
+  const [rotateResult, deniedImport, deniedClassify, deniedConfirmation, deniedLink, deniedFiscalImport, deniedValidation] = await Promise.allSettled([
     rotation, ofxImport([bankFile(accountsOfx[0], [rowOfx("sessao-revogada")])]),
     auth(`SELECT public.grl019_ofx_classify(${literal(mark.id)}, true);`),
     confirmBank("int-revoked", manualBank, 100, [allocation(bankBrl, 100)], rotationRev),
     linkManual("int-manual-date", manualBank, rotationRev),
-    auth(fiscalImportSql(randomUUID(), revalidatedFiscalId, rotationRev, [branchFarmer], [branchShipment])),
+    auth(fiscalImportSql(randomUUID(), commercialId, rotationRev, [branchFarmer], [branchShipment])),
+    auth(validateSql(nextMultiCredit, rotationRev, multiBranchA, "043", "043 - TRADING GAMA")),
   ]);
   assert.equal(rotateResult.status, "fulfilled", rotateResult.reason?.message);
-  for (const denial of [deniedImport, deniedClassify, deniedConfirmation, deniedLink, deniedFiscalImport]) {
+  for (const denial of [deniedImport, deniedClassify, deniedConfirmation, deniedLink, deniedFiscalImport, deniedValidation]) {
     assert.equal(denial.status, "rejected");
     assert.match(denial.reason.message, /grl019_forbidden/);
   }
@@ -1087,7 +1239,7 @@ try {
   await assert.rejects(auth("SELECT public.grl019_catalog_page('');"), /grl019_forbidden/);
   await assert.rejects(service(`SELECT public.grl019_finish_team_login('${generation}', ${attempt}, '${user}', gen_random_uuid());`),
     /grl019_login_disabled/);
-  console.log("Postgres 17 isolado: migrations até 0012, RLS, revogação concorrente, cadastro consolidado, BRL/USD, estornos, OFX, dupla baixa e identificação fiscal aprovados.");
+  console.log("Postgres 17 isolado: migrations até 0013, RLS, revogação concorrente, cadastro consolidado, BRL/USD, estornos, OFX, dupla baixa e proteção comercial aprovados.");
 } finally {
   await docker(["stop", container]).catch(() => undefined);
 }

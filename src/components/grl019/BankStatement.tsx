@@ -8,7 +8,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { associationReviewMessages, bankCompanyLabel, bankContext, bankError, bankSituations, canUseBankCredit, classifyBankEntry, listBankEntries, manualBankCandidates, type BankAccount, type BankEntry } from "@/lib/grl019/ofx-store";
+import { associationReviewMessages, bankCompanyLabel, bankContext, bankError, bankSituations, canUseBankCredit, classifyBankEntry,
+  commercialManualCandidates, identifyFiscalPayer, listBankEntries, manualBankCandidates, type BankAccount, type BankEntry, type FiscalPayer } from "@/lib/grl019/ofx-store";
 import { reconciliationOrigin, type Reconciliation } from "@/lib/grl019/session";
 import { cn } from "@/lib/utils";
 import { displayCivil } from "@/lib/grl019/volume";
@@ -50,6 +51,7 @@ interface Props {
   historyLoading?: boolean;
   busy: boolean;
   canStart: boolean;
+  commercialGuard?: boolean;
   onStart: (credit: BankEntry) => void;
   onAssociate: (credit: BankEntry, payment: Reconciliation) => Promise<void>;
   onReload: () => Promise<void>;
@@ -57,7 +59,7 @@ interface Props {
 }
 
 export function BankStatement({ active, queue = false, selectedId, selectedTrading, refreshToken, history, revision, historyReady,
-  historyLoading, busy, canStart, onStart, onAssociate, onReload, onStatementChange }: Props) {
+  historyLoading, busy, canStart, commercialGuard, onStart, onAssociate, onReload, onStatementChange }: Props) {
   const [filters, setFilters] = useState(() => ({ ...initial, ...(queue && { situation: "candidate", nature: "credit" }) }));
   const fieldPrefix = queue ? "queue" : "bank";
   const [accounts, setAccounts] = useState<BankAccount[]>([]);
@@ -299,7 +301,8 @@ export function BankStatement({ active, queue = false, selectedId, selectedTradi
           onClick={() => change({ page: filters.page + 1 })}><ChevronRight aria-hidden="true" /></Button>
       </nav>}
       {details && active && <BankEntryDetails key={details.id} row={details} history={history} ready={historyReady}
-        busy={busy || !!pending || loading} onClose={() => setDetails(null)}
+        revision={commercialGuard ? revision : null} busy={busy || !!pending || loading} onClose={() => setDetails(null)}
+        onReview={canStart ? () => { selectCredit(details); setDetails(null); } : undefined}
         onAssociate={async (payment) => {
           await onAssociate(details, payment);
           setDetails(null);
@@ -310,16 +313,32 @@ export function BankStatement({ active, queue = false, selectedId, selectedTradi
   );
 }
 
-function BankEntryDetails({ row, history, ready, busy, onClose, onAssociate }: {
+function BankEntryDetails({ row, history, ready, revision, busy, onClose, onAssociate, onReview }: {
   row: BankEntry;
   history: Reconciliation[];
   ready: boolean;
+  revision: string | null;
   busy: boolean;
   onClose: () => void;
   onAssociate: (payment: Reconciliation) => Promise<void>;
+  onReview?: () => void;
 }) {
   const linked = history.filter(({ bankLink }) => bankLink?.entryId === row.id);
-  const choices = ready ? manualBankCandidates(row, history).reverse() : [];
+  const candidates = ready ? manualBankCandidates(row, history).reverse() : [];
+  const lookup = candidates.length > 0 && revision !== null;
+  const [resolution, setResolution] = useState<{ revision: string; result: FiscalPayer | null }>();
+  useEffect(() => {
+    if (!lookup) return;
+    const request = new AbortController();
+    identifyFiscalPayer(row.id, revision, request.signal).then((result) => {
+      if (!request.signal.aborted) setResolution({ revision, result });
+    }).catch(() => {
+      if (!request.signal.aborted) setResolution({ revision, result: null });
+    });
+    return () => request.abort();
+  }, [lookup, revision, row.id]);
+  const payer = resolution?.revision === revision ? resolution.result : null;
+  const choices = commercialManualCandidates(candidates, payer?.status === "identified" ? payer : null);
   const balanceLabel = row.status === "review" || row.status === "nonGrain" ? "bloqueados" : "disponíveis";
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
@@ -349,6 +368,13 @@ function BankEntryDetails({ row, history, ready, busy, onClose, onAssociate }: {
         </ul> : <p className="text-sm text-muted-foreground">Nenhuma conciliação vinculada.</p>)}
         {!ready && <p className="text-sm text-muted-foreground">Histórico indisponível. Atualize os dados salvos.</p>}
         {choices.length > 0 && <ManualBankLink choices={choices} busy={busy} onAssociate={onAssociate} />}
+        {lookup && !choices.length && (resolution?.revision !== revision
+          ? <p role="status" className="text-xs text-muted-foreground">Conferindo o pagador no GRL019…</p>
+          : payer?.status === "identified"
+            ? <p className="text-xs text-muted-foreground">Nenhuma baixa manual corresponde ao vínculo comercial deste crédito.</p>
+            : onReview && <Button variant="outline" size="sm" disabled={busy} onClick={onReview}>
+              Conferir pagador na Central
+            </Button>)}
       </DialogContent>
     </Dialog>
   );

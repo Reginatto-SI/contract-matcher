@@ -11,7 +11,7 @@ Este arquivo é o checkpoint operacional único das migrations do projeto. O SQL
 
 ## Checkpoint de 07/12/2026
 
-Referência de implementação: PR #46, commit `24f9711a8e6bf5471365acf93194bace8eb57eca`. Sequência versionada: 0000–0012. [CI da PR #46](https://github.com/Reginatto-SI/contract-matcher/actions/runs/47913622456/job/146957425213) aprovou 96 testes GRL019 e PostgreSQL descartável até 0012.
+A implementação anterior foi integrada pela PR #46 no commit `24f9711a8e6bf5471365acf93194bace8eb57eca`. O refinamento de segurança comercial estende a sequência versionada a 0013. O CI anterior aprovou 96 testes GRL019 e PostgreSQL descartável até 0012. [CI da PR #46](https://github.com/Reginatto-SI/contract-matcher/actions/runs/47913622456/job/146957425213)
 
 Ambiente: Lovable utilizado pelo responsável nas homologações anteriores. ID técnico do projeto e distinção entre bancos Preview/operacional ainda não confirmados via MCP. Não transpor as evidências para outro banco.
 
@@ -24,8 +24,9 @@ Ambiente: Lovable utilizado pelo responsável nas homologações anteriores. ID 
 | 0009–0010 | #40 | Seis indicadores de leitura positivos: conciliação integrada, exportação, prevenção de dupla baixa, RLS, vínculo manual e tabela de vínculos | Estruturas confirmadas pelo responsável |
 | 0011 | #45 | CI PostgreSQL aprovado; interface de identificação fiscal observada, sem retorno do diagnóstico específico do banco | Aplicação no ambiente não confirmada |
 | 0012 | #45 | CI PostgreSQL aprovado, inclusive reconhecimento de TED com hífen e divergências comerciais. PR #46 não acrescentou SQL | Aplicação no ambiente não confirmada |
+| 0013 | Refinamento de segurança comercial da 10.2 | Cadeia SQL verificada em PostgreSQL 17 descartável, incluindo RLS, associação por cooperativa, revisão e bloqueio nas duas operações bancárias | Preparada para revisão e homologação isolada. Aplicação no ambiente não confirmada |
 
-A última base estrutural confirmada pelo responsável é **0010**. Isso não equivale a comprovação do histórico de execução de cada arquivo. A 0011 e a 0012 não devem ser reaplicadas por presunção: verificar primeiro. A homologação funcional (incluindo filiais, Excel e FITID real sobreposto) é independente desse checkpoint.
+A última base estrutural confirmada pelo responsável é **0010**. O histórico de execução individual e o estado de 0011–0013 precisam de verificação no ambiente antes de uma aplicação autorizada. A 0013 depende de 0011 e 0012, do cadastro consolidado, das RPCs bancárias e da função `team-login` com sessões atestadas. Se os vínculos comerciais ainda não tiverem sido gerados, a homologação requer uma extração GRL019 com recebimentos e expedições recíprocos.
 
 ## Diagnóstico único para fechar a Fase 10.2
 
@@ -35,7 +36,8 @@ Consulta somente leitura, a ser executada pelo responsável no editor SQL do amb
 SELECT
     to_regclass('public.grl019_vinculos_comerciais') IS NOT NULL
         AS vinculos_comerciais_ok,
-    to_regprocedure('public.grl019_ofx_payer(uuid,text)') IS NOT NULL
+    COALESCE(to_regprocedure('public.grl019_ofx_payer(uuid,text,text)'),
+             to_regprocedure('public.grl019_ofx_payer(uuid,text)')) IS NOT NULL
         AS identificacao_pagador_ok,
     to_regprocedure('grl019_private.valid_fiscal_document(text)') IS NOT NULL
         AS validacao_cnpj_ok,
@@ -47,6 +49,17 @@ SELECT
     COALESCE((SELECT relrowsecurity FROM pg_class
         WHERE oid = to_regclass('public.grl019_vinculos_comerciais')), false)
         AS seguranca_rls_ok,
+    COALESCE((SELECT relrowsecurity FROM pg_class
+        WHERE oid = to_regclass('public.grl019_ofx_validacoes_comerciais')), false)
+        AS associacoes_rls_0013_ok,
+    to_regprocedure('public.grl019_ofx_validate_payer(uuid,text,text,text,text,text,boolean)') IS NOT NULL
+        AS validacao_comercial_0013_ok,
+    COALESCE(position('grl019_private.require_ofx_commercial' IN pg_get_functiondef(
+        to_regprocedure('public.grl019_confirmar(text,bigint,jsonb,uuid,text,text,uuid,boolean)')
+    )) > 0, false) AS confirmacao_comercial_0013_ok,
+    COALESCE(position('grl019_private.require_ofx_commercial' IN pg_get_functiondef(
+        to_regprocedure('public.grl019_ofx_link_manual(uuid,text,text)')
+    )) > 0, false) AS vinculo_comercial_0013_ok,
     ARRAY(
         SELECT format('%I.%I', n.nspname, c.relname)
         FROM pg_class c
@@ -59,7 +72,9 @@ SELECT
     ) AS tabelas_historico_migrations;
 ```
 
-Se os seis indicadores forem verdadeiros, registrar a confirmação estrutural até 0012, com data, ambiente e referência da evidência. A descoberta de uma tabela de histórico indica disponibilidade de metadados, não comprova que ela contém todas as migrations executadas. Consultar seu conteúdo e reconciliar identificadores/hashes e sequência com os arquivos versionados em leitura autorizada, antes de decidir sobre um executor de migrations. Se estiver ausente, vazia ou divergente, manter o estado explícito e propor uma reconciliação inicial controlada; não inserir registros de migrations fictícios, reiniciar o histórico nem executar toda a cadeia novamente.
+Os seis primeiros indicadores verificam estruturas até 0012. Os quatro indicadores com sufixo `0013_ok` verificam a tabela com RLS e as três RPCs envolvidas na proteção comercial. Registrar a evidência com data e identificação do ambiente.
+
+Se houver uma tabela de histórico, reconciliar seus identificadores, hashes e sequência com os arquivos versionados em leitura autorizada. Se estiver ausente, vazia ou divergente, registrar o estado e preparar uma reconciliação inicial controlada, preservando o histórico disponível.
 
 ## Procedimento permanente
 

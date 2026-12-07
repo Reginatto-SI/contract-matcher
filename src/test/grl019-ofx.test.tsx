@@ -5,11 +5,11 @@ import type { BankEntry } from "@/lib/grl019/ofx-store";
 import { demoHistory } from "./fixtures/grl019-export";
 import { parseSicrediOfx, type OfxStatement } from "@/lib/grl019/ofx";
 
-const api = vi.hoisted(() => ({ context: vi.fn(), list: vi.fn(), persist: vi.fn(), classify: vi.fn() }));
+const api = vi.hoisted(() => ({ context: vi.fn(), list: vi.fn(), persist: vi.fn(), classify: vi.fn(), payer: vi.fn() }));
 vi.mock("@/lib/grl019/ofx-store", async (original) => ({
   ...await original<typeof import("@/lib/grl019/ofx-store")>(),
   bankContext: api.context, listBankEntries: api.list, importStatements: api.persist,
-  classifyBankEntry: api.classify, bankError: () => "Falha simulada.",
+  classifyBankEntry: api.classify, identifyFiscalPayer: api.payer, bankError: () => "Falha simulada.",
 }));
 
 const statementProps = {
@@ -185,9 +185,20 @@ it("abre a conciliação diretamente e oferece o vínculo ao consultar os detalh
   const other = { ...manual, id: "outra-coop", allocations: demoHistory[0].allocations.map((item) => ({
     ...item, contract: { ...item.contract, companyCode: "72" },
   })) };
+  const otherTrading = { ...manual, id: "outra-trading", allocations: manual.allocations.map((item) => ({
+    ...item, contract: { ...item.contract, key: "outra-trading", trading: "Outra Trading" },
+  })) };
+  const otherShipment = { ...manual, id: "outra-expedicao", allocations: manual.allocations.map((item) => ({
+    ...item, contract: { ...item.contract, linkedContract: "000995" },
+  })) };
   api.context.mockResolvedValue({ accounts: [] });
   api.list.mockResolvedValue({ rows: [credit, { ...credit, id: "conflito", status: "review", review: "conflict" }], total: 2 });
-  const statement = render(<BankStatement {...statementProps} history={[manual, linked, other]} onStart={onStart} onAssociate={onAssociate} />);
+  api.payer.mockResolvedValueOnce({
+    status: "identified", tradingRef: "TRADING SERRA AZUL (FICTÍCIA)",
+    linkableShipments: Object.fromEntries(manual.allocations.map(({ contract }) => [contract.key, String(Number(contract.linkedContract))])),
+  }).mockResolvedValueOnce({ status: "ambiguous" });
+  const statement = render(<BankStatement {...statementProps} commercialGuard history={[manual, linked, other, otherTrading, otherShipment]}
+    onStart={onStart} onAssociate={onAssociate} />);
   const action = await screen.findByRole("button", { name: "Conciliar" });
   fireEvent.click(action);
   expect(onStart).toHaveBeenCalledExactlyOnceWith(credit);
@@ -195,7 +206,7 @@ it("abre a conciliação diretamente e oferece o vínculo ao consultar os detalh
   fireEvent.click(screen.getAllByRole("button", { name: "Detalhes do lançamento" })[0]);
   const dialog = await screen.findByRole("dialog", { name: "Detalhes do lançamento" });
   expect(within(dialog).getByRole("list", { name: "Conciliações vinculadas" })).toHaveTextContent("Extrato OFX");
-  const chooser = within(dialog).getByLabelText("Vincular conciliação manual existente");
+  const chooser = await within(dialog).findByLabelText("Vincular conciliação manual existente");
   expect(within(chooser).getAllByRole("option")).toHaveLength(2);
   const submit = within(dialog).getByRole("button", { name: "Vincular ao crédito" });
   expect(submit).toBeDisabled();
@@ -204,10 +215,18 @@ it("abre a conciliação diretamente e oferece o vínculo ao consultar os detalh
   fireEvent.click(submit);
   await waitFor(() => expect(onAssociate).toHaveBeenCalledWith(credit, manual));
   expect(onStart).toHaveBeenCalledExactlyOnceWith(credit);
+  expect(api.payer).toHaveBeenCalledWith(credit.id, "1", expect.any(AbortSignal));
 
-  statement.rerender(<BankStatement {...statementProps} history={[linked, other]} onStart={onStart} onAssociate={onAssociate} />);
+  fireEvent.click(screen.getAllByRole("button", { name: "Detalhes do lançamento" })[0]);
+  const review = await screen.findByRole("button", { name: "Conferir pagador na Central" });
+  expect(screen.queryByLabelText("Vincular conciliação manual existente")).not.toBeInTheDocument();
+  await waitFor(() => expect(review).toBeEnabled());
+  fireEvent.click(review);
+  expect(onStart).toHaveBeenNthCalledWith(2, credit);
+
+  statement.rerender(<BankStatement {...statementProps} commercialGuard history={[linked, other]} onStart={onStart} onAssociate={onAssociate} />);
   await waitFor(() => expect(action).toBeEnabled());
   fireEvent.click(action);
-  expect(onStart).toHaveBeenNthCalledWith(2, credit);
+  expect(onStart).toHaveBeenNthCalledWith(3, credit);
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });

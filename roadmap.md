@@ -21,9 +21,10 @@ A referência funcional é o PRD-06 em `docs/PRD/`: seção 13 (base implementad
 
 - [x] **10.1 — Implementação da Central integrada:** dois painéis, trading manual, contratos elegíveis, drawer, distribuição editável e PTAX por parcela sobre o backend existente.
 - [x] **10.1 — Avaliação da Central:** o responsável avaliou positivamente o fluxo da PR #44 e autorizou a 10.2. As verificações de homologação operacional completa seguem abaixo.
-- [x] **10.2 — Implementação:** identificação pelo CNPJ no MEMO Sicredi e pelo vínculo comercial recíproco do GRL019. Evidência persistida pela 0011, filtro automático com correspondência inequívoca e filtro manual nas exceções.
-- [ ] **10.2 — Homologação:** verificar as migrations 0011 e 0012 e importar uma extração completa do GRL019 no ambiente isolado. Conferir TED com hífen, TED com espaço, PIX e vínculos em revisão após uma extração parcial.
-- [ ] **10.3 — Conciliação assistida:** planejada, dependente da 10.2 homologada. Sugestões exatas, combinadas e parciais, revisão de alternativas e confirmação humana.
+- [x] **10.2 — Implementação:** identificação pelo CNPJ no MEMO Sicredi e pelo vínculo comercial recíproco do GRL019. A 0013 acrescenta conferência de estabelecimentos da mesma raiz, revisão de associações e proteção das duas gravações bancárias no servidor.
+- [ ] **10.2 — Homologação:** verificar o checkpoint de 0011–0013 e importar uma extração completa do GRL019 no ambiente isolado. Conferir TED com hífen, TED com espaço, PIX, reutilização de vínculos válidos e bloqueio de conflitos após uma extração parcial contraditória.
+- [ ] **Acompanhamento:** após homologar a proteção comercial, evoluir Extrato completo para incorporar Histórico, exportações consolidadas e posições bancárias e contratuais. Distinguir conciliados, parciais, pendentes e bloqueados. Preservar a consulta integral do extrato e os estornos.
+- [ ] **10.3 — Conciliação assistida:** após Acompanhamento, oferecer sugestões exatas, combinadas e parciais, revisão de alternativas e confirmação humana.
 - [ ] Homologação operacional final: regressões financeiras, volumétricas, bancárias, dupla baixa, recarga, estorno e exportação; conferência do Excel pelo financeiro; verificar FITID em extratos reais sobrepostos. A pendência da 09 permanece explícita e suas regressões integram o aceite da 10.1.
 
-A 10.2 acrescenta as migrations incrementais 0011 e 0012 à cadeia existente. A homologação da identificação fiscal precede o início da 10.3.
+A preparação da base para a operação definitiva exige identificar registros comprovadamente usados em testes. Qualquer tratamento desses registros depende de autorização específica, backup e procedimento controlado, com preservação dos contratos e extratos reais.
