@@ -827,7 +827,7 @@ export default function Grl019() {
     <Tabs value={tab} onValueChange={(value) => {
         if (value === "bank") setBankVisited(true);
         setTab(value);
-      }} className={cn("flex min-h-screen flex-col bg-background", inWorkspace && "lg:h-dvh lg:min-h-0")}>
+      }} className="flex min-h-screen flex-col bg-background">
       <AnalysisExitGuard active={!!(importOpen || manualDraftDirty || bankDraftDirty || parkedBankDrafts.size || saving)} />
       <header className="shrink-0 border-b bg-card">
         <div className={cn("mx-auto flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-4 py-3 sm:px-6", !inWorkspace && "max-w-[1440px]")}>
@@ -879,11 +879,11 @@ export default function Grl019() {
       </header>
 
       <TabsContent value="workspace" forceMount hidden={!inWorkspace}
-        className="mt-0 min-h-0 flex-1 data-[state=active]:flex data-[state=active]:flex-col">
-        <main className="grid min-h-0 flex-1 gap-3 p-3 lg:grid-cols-[minmax(19rem,3fr)_minmax(0,7fr)]">
+        className="mt-0 min-w-0 flex-1 data-[state=active]:flex data-[state=active]:flex-col">
+        <main className="grid min-w-0 flex-1 items-start gap-3 p-3 lg:grid-cols-[minmax(19rem,3fr)_minmax(0,7fr)]">
           <BankStatement {...bankProps} queue active={inWorkspace} selectedId={activeCredit?.id}
             selectedTrading={identifiedPayer?.name ?? lockedTrading ?? undefined} />
-          {inWorkspace && <Card className="flex min-h-0 min-w-0 flex-col">
+          {inWorkspace && <Card className="flex min-w-0 flex-col">
             <div className="shrink-0 space-y-2 border-b p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
