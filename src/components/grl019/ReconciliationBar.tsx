@@ -24,7 +24,7 @@ export function ReconciliationBar({ count, bank, received, payer, assigned, diff
   const projectedBank = bank && received !== null && received <= bank.available ? bank.available - received : null;
   return (
     <section aria-label="Resumo da conciliação" className={cn("z-30 border-t bg-card shadow-lg",
-      bank ? "sticky bottom-0 shrink-0 lg:static" : "fixed inset-x-0 bottom-0")}>
+      bank ? "shrink-0 lg:sticky lg:bottom-0" : "fixed inset-x-0 bottom-0")}>
       <div className={cn("mx-auto space-y-2 px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 sm:px-6", !bank && "max-w-[1440px]")}>
         <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
           <dl className={cn("grid min-w-0 flex-1 grid-cols-2 gap-x-4 gap-y-1 sm:grid-cols-4", bank && "basis-full lg:basis-auto lg:grid-cols-6")}>
@@ -50,7 +50,7 @@ export function ReconciliationBar({ count, bank, received, payer, assigned, diff
           </div>
         </div>
         {bank?.volumes.length > 0 && <ul aria-label="Volumes da distribuição por produto"
-          className="flex max-h-12 flex-wrap gap-x-4 gap-y-1 overflow-y-auto text-sm">
+          className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
           {bank.volumes.map(({ product, volume }) => <li key={product}>
             <strong>{product}</strong> · {volume ? `${displayVolume(volume, "sc")} · ${displayVolume(volume)}` : "Volume indisponível"}
           </li>)}

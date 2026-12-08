@@ -166,7 +166,7 @@ export function BankStatement({ active, queue = false, selectedId, selectedTradi
   </>);
 
   return (
-    <Card className={cn("overflow-hidden", queue && "flex min-h-0 flex-col")}>
+    <Card className={cn("overflow-hidden", queue && "flex min-w-0 flex-col")}>
       <div className={cn("flex flex-wrap items-center justify-between gap-2 border-b p-3", queue && "py-2")}>
         <h2 className="font-semibold">{queue ? "Recebimentos" : "Lançamentos bancários"}</h2>
         <div className="flex flex-wrap gap-2">
@@ -229,7 +229,7 @@ export function BankStatement({ active, queue = false, selectedId, selectedTradi
       {notice && <p role="status" className="px-3 py-2 text-sm">{notice}</p>}
       {(listError || actionError) && <p role="alert" className="px-3 py-2 text-sm text-destructive">{listError || actionError}</p>}
       {queue ? <ul aria-label="Créditos para conciliação" aria-busy={loading}
-        className="max-h-[42dvh] min-h-0 flex-1 divide-y overflow-y-auto lg:max-h-none">
+        className="divide-y">
         {!listError && listing?.rows.filter(canUseBankCredit).map((row) => (
           <li key={row.id} className={cn("relative", selectedId === row.id && "bg-primary-soft ring-1 ring-inset ring-primary/50")}>
             <button type="button" aria-pressed={selectedId === row.id} disabled={busy || loading || !historyReady || !canStart}

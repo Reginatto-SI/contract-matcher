@@ -105,8 +105,7 @@ export function ContractsTable({
         A largura disponível limita quantas colunas podem ficar fixas ao mesmo tempo.
       </p>}
       <div ref={viewport} role="region" aria-label="Tabela de contratos" tabIndex={0}
-        className={cn("overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-          compact && "max-h-[60dvh] min-h-0 flex-1 overflow-auto lg:max-h-none")}>
+        className="overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
         <table className="table-fixed border-separate border-spacing-0 text-sm" style={{ width: Math.max(offset, viewportWidth) }}>
           <caption className="sr-only">Candidatos à conciliação do GRL019</caption>
           <colgroup>
