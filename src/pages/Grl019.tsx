@@ -3,12 +3,14 @@ import {
   cloudErrorMessage, cloudNeedsReload, confirmOnServer, linkManualOnServer, loadCloudData, reverseOnServer, saveImport, saveSharedPreferences,
   verifyExportRevision, type StoredImport,
 } from "@/lib/grl019/history-store";
-import { AlertTriangle, CheckCircle2, Download, Eraser, FileSpreadsheet, ListChecks, Search, Unlink, X, type LucideIcon } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Download, Eraser, Files, FileSpreadsheet, Landmark, ListChecks, Search, Unlink, X, type LucideIcon } from "lucide-react";
 import { AnalysisExitGuard } from "@/components/AnalysisExitGuard";
-import { bankCompanyLabel, canUseBankCredit, identifyFiscalPayer, manualBankCandidates, type BankEntry, type FiscalPayer } from "@/lib/grl019/ofx-store";
+import { bankCompanyLabel, canUseBankCredit, commercialManualCandidates, identifyFiscalPayer, manualBankCandidates,
+  validateFiscalPayer, type BankEntry, type FiscalPayer, type FiscalTarget } from "@/lib/grl019/ofx-store";
 import { DraftReviewDialog } from "@/components/grl019/DraftReviewDialog";
 import { ReceiptAmount } from "@/components/grl019/ReceiptAmount";
 import { BankStatement } from "@/components/grl019/BankStatement";
+import { CommercialPayerReview } from "@/components/grl019/CommercialPayerReview";
 import { ManualBankLink } from "@/components/grl019/ManualBankLink";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { BackToModules } from "@/components/ModuleNavigation";
@@ -106,9 +108,10 @@ export default function Grl019() {
   const bankCredit = inWorkspace ? activeCredit : null;
   const [creditRevision, setCreditRevision] = useState<string | null>(null);
   const [creditNeedsReview, setCreditNeedsReview] = useState(false);
-  const [fiscalPayerAvailable, setFiscalPayerAvailable] = useState(false);
+  const [commercialGuard, setCommercialGuard] = useState(false);
   const [payerLookupId, setPayerLookupId] = useState(0);
-  const [payerLookup, setPayerLookup] = useState<{ key: string; result: FiscalPayer | "error" } | null>(null);
+  const [payerLookup, setPayerLookup] = useState<{ key: string; result: FiscalPayer | null; error?: string } | null>(null);
+  const [payerDocument, setPayerDocument] = useState<{ key: string; document: string } | null>(null);
   const [reviewedBankRevision, setReviewedBankRevision] = useState<string>();
   const [manualLinkOpen, setManualLinkOpen] = useState(false);
   const [bankTradingFilter, setBankTradingFilter] = useState("");
@@ -156,11 +159,12 @@ export default function Grl019() {
   const [revision, setRevision] = useState<string | null>(null);
   const staleCredit = !!activeCredit && (creditNeedsReview || creditRevision !== revision);
   const entryId = activeCredit?.id;
-  const payerLookupKey = entryId && fiscalPayerAvailable ? JSON.stringify([entryId, revision, payerLookupId]) : null;
-  const payer = payerLookup?.key === payerLookupKey ? payerLookup.result : null;
-  const payerPending = !!payerLookupKey && payer === null;
-  const fiscalLookupBlocked = payerPending || payer === "error";
-  const identifiedPayer = payer && payer !== "error" && payer.status === "identified" ? payer : null;
+  const payerKey = entryId && commercialGuard ? JSON.stringify([entryId, revision, payerLookupId]) : null;
+  const proposedDocument = payerDocument?.key === payerKey ? payerDocument.document : undefined;
+  const payerLookupKey = payerKey ? JSON.stringify([payerKey, proposedDocument]) : null;
+  const resolvedPayer = payerLookup?.key === payerLookupKey ? payerLookup : null;
+  const payer = resolvedPayer?.result;
+  const identifiedPayer = payer?.status === "identified" ? payer : null;
   const bankDraftDirty = !!activeCredit && (bankDraft.contracts.size > 0 ||
     bankDraft.reference !== amountInput(activeCredit.availableCents));
   const manualDraftDirty = !!(manualDraft.reference || manualDraft.ptaxText || manualDraft.contracts.size);
@@ -241,11 +245,11 @@ export default function Grl019() {
     cloudRequest.current = request;
     setCloud("loading");
     try {
-      const { rows, latest, shared, revision: loadedRevision, fiscalPayerAvailable: fiscalAvailable } = await loadCloudData();
+      const { rows, latest, shared, revision: loadedRevision, ofxCommercialGuard } = await loadCloudData();
       if (request.signal.aborted) return;
       setHistory(rows);
       setStoredImport(latest);
-      setFiscalPayerAvailable(fiscalAvailable);
+      setCommercialGuard(ofxCommercialGuard === true);
       setRevision(loadedRevision);
       if (shared) setSaved(shared);
       else {
@@ -273,13 +277,13 @@ export default function Grl019() {
   useEffect(() => {
     if (!entryId || !payerLookupKey || !revision || cloud !== "ready" || staleCredit) return;
     const request = new AbortController();
-    identifyFiscalPayer(entryId, revision, request.signal).then((result) => {
+    identifyFiscalPayer(entryId, revision, request.signal, proposedDocument).then((result) => {
       if (!request.signal.aborted) setPayerLookup({ key: payerLookupKey, result });
-    }).catch(() => {
-      if (!request.signal.aborted) setPayerLookup({ key: payerLookupKey, result: "error" });
+    }).catch((error) => {
+      if (!request.signal.aborted) setPayerLookup({ key: payerLookupKey, result: null, error: cloudErrorMessage(error) });
     });
     return () => request.abort();
-  }, [entryId, payerLookupKey, revision, cloud, staleCredit]);
+  }, [entryId, payerLookupKey, revision, proposedDocument, cloud, staleCredit]);
 
   const originalColumns = report?.columns ?? initialColumns;
   const columns = useMemo(() => {
@@ -353,26 +357,26 @@ export default function Grl019() {
   }, [storedImport, report, history]);
   const eligibleInCooperative = useMemo(() => bankCredit && report ? report.contratos.filter((contract) =>
     eligibleBankContract(contract, accounts.get(contract), bankCredit.scope)) : [], [bankCredit, report, accounts]);
-  const fiscalContracts = useMemo(() => identifiedPayer ? new Set(identifiedPayer.contractKeys.flatMap((key) => {
+  const fiscalContracts = useMemo(() => new Set((payer?.status === "review"
+    ? payer.options.flatMap(({ contractKeys }) => contractKeys) : identifiedPayer?.contractKeys ?? []).flatMap((key) => {
     const row = rowsByKey.get(key);
     return row ? [row] : [];
-  })) : null, [identifiedPayer, rowsByKey]);
-  const fiscalDraftMismatch = !!fiscalContracts && [...selected.keys()].some((row) => !fiscalContracts.has(row));
+  })), [payer, identifiedPayer, rowsByKey]);
+  const fiscalDraftMismatch = !!identifiedPayer && [...selected.keys()].some((row) => !fiscalContracts.has(row));
   const fiscalTrading = identifiedPayer ? `clifor:${identifiedPayer.clifor}` : "";
   const bankTradingOptions = useMemo(() => {
     if (identifiedPayer) return [{ id: fiscalTrading, label: identifiedPayer.name, search: identifiedPayer.clifor }];
-    const current = new Set(eligibleInCooperative.map(({ trading }) => trading));
+    const current = new Set(eligibleInCooperative.filter((row) => fiscalContracts.has(row)).map(({ trading }) => trading));
     return catalog.options.trading.filter(({ id }) => current.has(id));
-  }, [eligibleInCooperative, catalog, identifiedPayer, fiscalTrading]);
+  }, [eligibleInCooperative, catalog, identifiedPayer, fiscalTrading, fiscalContracts]);
   const first = selected.keys().next().value;
   const context = useMemo(() => selectionContext(first, accounts), [first, accounts]);
   const lockedTrading = inWorkspace ? context?.payer : null;
-  const bankTrading = lockedTrading || (identifiedPayer ? "" : bankTradingFilter);
+  const bankTrading = (fiscalDraftMismatch ? "" : lockedTrading) || (identifiedPayer ? "" : bankTradingFilter);
   const showWorkspaceTrading = (!bankTrading && !identifiedPayer) || fiscalDraftMismatch;
   const relevantContracts = useMemo(() => inWorkspace ? eligibleInCooperative.filter((contract) =>
-    selected.has(contract) || (!fiscalLookupBlocked && (!fiscalContracts || fiscalContracts.has(contract)) &&
-      !tradingIssue(contract, bankTrading || null))) : report?.contratos ?? [],
-  [inWorkspace, bankTrading, eligibleInCooperative, fiscalContracts, fiscalLookupBlocked, report, selected]);
+    selected.has(contract) || (fiscalContracts.has(contract) && !tradingIssue(contract, bankTrading || null))) : report?.contratos ?? [],
+  [inWorkspace, bankTrading, eligibleInCooperative, fiscalContracts, report, selected]);
   const rates = useMemo(() => new Map(relevantContracts.map((contract) => {
     const override = ptaxOverrides.get(contract)?.trim();
     return [contract, contract.moeda === "USD" ? (override ? parsePtaxMicros(override) : commonRate) : null];
@@ -422,11 +426,14 @@ export default function Grl019() {
         volume: draftUnits === null ? volume
           : volumeSummary(terms, contract.valorNegociacaoCents, contract.moeda, verified ? active?.allocations ?? [] : null, draftUnits),
         ...candidate, rowId: rowIds.get(contract)!, account, draft,
-        ptaxMicros: rates.get(contract) ?? null, selectionIssue: selectionIssue(contract, account, context),
+        ptaxMicros: rates.get(contract) ?? null,
+        selectionIssue: inWorkspace && !identifiedPayer
+          ? { label: "Em conferência", message: "Confira o vínculo comercial do pagador." }
+          : selectionIssue(contract, account, context),
       };
       return row;
     });
-  }, [allCandidates, accounts, distribution.drafts, rates, rowIds, context, volumeByRow, normalizedReceivedOn]);
+  }, [allCandidates, accounts, distribution.drafts, rates, rowIds, context, volumeByRow, normalizedReceivedOn, inWorkspace, identifiedPayer]);
 
   const candidates = useMemo(() => {
     const query = normalizeSearch(search);
@@ -484,8 +491,7 @@ export default function Grl019() {
   function selectContract(contract: Grl019Contrato, checked: boolean) {
     const account = accounts.get(contract);
     if (checked && (selected.has(contract) || account?.issue || selectionIssue(contract, account, context)
-      || (inWorkspace && (!bankCredit || staleCredit || fiscalLookupBlocked ||
-        (fiscalContracts && !fiscalContracts.has(contract)) ||
+      || (inWorkspace && (!bankCredit || staleCredit || !identifiedPayer || !fiscalContracts.has(contract) ||
         !eligibleBankContract(contract, account, bankCredit.scope) || tradingIssue(contract, bankTrading || null))))) return;
     if (confirming.current) return;
     if (!checked && selected.size === 1) {
@@ -545,7 +551,7 @@ export default function Grl019() {
   }
 
   async function associateManual(credit: BankEntry, payment: Reconciliation) {
-    if (!canUseBankCredit(credit) || cloud !== "ready" || revision === null || exportingRef.current || confirming.current) {
+    if (!commercialGuard || !canUseBankCredit(credit) || cloud !== "ready" || revision === null || exportingRef.current || confirming.current) {
       throw new Error("grl019_history_changed");
     }
     confirming.current = true;
@@ -570,6 +576,31 @@ export default function Grl019() {
     }
   }
 
+  async function validateCommercialPayer(target: FiscalTarget) {
+    if (!bankCredit || !commercialGuard || !revision || staleCredit || cloud !== "ready" || confirming.current || exportingRef.current) {
+      throw new Error("grl019_history_changed");
+    }
+    confirming.current = true;
+    setSaving(true);
+    try {
+      const nextRevision = await validateFiscalPayer(bankCredit.id, revision, proposedDocument ?? null, target);
+      setCreditRevision(nextRevision);
+      setBankTradingFilter("");
+      setBankPage(0);
+      await loadFromCloud();
+    } catch (error) {
+      if (cloudNeedsReload(error)) {
+        setCreditNeedsReview(true);
+        setBankRefresh((value) => value + 1);
+        void loadFromCloud();
+      }
+      throw error;
+    } finally {
+      confirming.current = false;
+      setSaving(false);
+    }
+  }
+
   const relevantSet = useMemo(() => new Set(relevantContracts), [relevantContracts]);
   const unavailableDraftContracts = [...draft.contracts].filter(([key, item]) => {
     const row = rowsByKey.get(key);
@@ -577,10 +608,11 @@ export default function Grl019() {
   });
   const canReview = revision !== null && distribution.canConfirm && !exceedsBankBalance && validReceivedOn
     && cloud === "ready" && !exporting && !unavailableDraftContracts.some(([, item]) => item.amount !== undefined)
-    && (!inWorkspace || (!!bankCredit && !staleCredit && !fiscalLookupBlocked && !fiscalDraftMismatch));
-  const compatibleManualEntries = useMemo(() => bankCredit ? manualBankCandidates(bankCredit, history).reverse() : [], [bankCredit, history]);
+    && (!inWorkspace || (!!bankCredit && !staleCredit && !!identifiedPayer && !fiscalDraftMismatch));
+  const manualEntriesToReview = useMemo(() => bankCredit ? manualBankCandidates(bankCredit, history).reverse() : [], [bankCredit, history]);
+  const compatibleManualEntries = useMemo(() => commercialManualCandidates(manualEntriesToReview, identifiedPayer), [manualEntriesToReview, identifiedPayer]);
   const distinctReceipt = !!bankCredit && reviewedBankRevision === revision;
-  const needsReceiptReview = compatibleManualEntries.length > 0 && !distinctReceipt;
+  const needsReceiptReview = manualEntriesToReview.length > 0 && !distinctReceipt;
   const dateExceptions = candidateRows.filter((row) => row.draft && row.chronology === "later").sort((a, b) => a.rowId - b.rowId);
   const chronologyReviewKey = dateExceptions.length ? JSON.stringify([revision, bankCredit?.id, receivedOn,
     dateExceptions.map((row) => [row.account.snapshot?.key, row.terms?.issuedOn])]) : null;
@@ -611,7 +643,8 @@ export default function Grl019() {
     } catch (error) {
       if (cloudNeedsReload(error)) setCloud("error");
       const code = error && typeof error === "object" && "message" in error ? error.message : null;
-      if (bankCredit && (cloudNeedsReload(error) || code === "grl019_ofx_balance" || code === "grl019_ofx_unavailable" || code === "grl019_ofx_manual_review")) {
+      if (bankCredit && (cloudNeedsReload(error) || code === "grl019_ofx_balance" || code === "grl019_ofx_unavailable"
+        || code === "grl019_ofx_manual_review" || code === "grl019_ofx_commercial")) {
         setCreditNeedsReview(true);
         setBankRefresh((value) => value + 1);
       }
@@ -732,13 +765,13 @@ export default function Grl019() {
     sourceColumns={report?.columns} history={history} />;
   const reconciliationBar = (credit?: BankEntry) => <ReconciliationBar count={selectionCount} received={referenciaCents}
     payer={context?.payer ?? null} assigned={distribution.assignedCents} difference={distribution.differenceCents}
-    issue={credit && staleCredit ? null : distribution.issue} canConfirm={canConfirm} busy={saving} onlySelected={onlySelected}
+    issue={credit && (staleCredit || !identifiedPayer) ? null : distribution.issue} canConfirm={canConfirm} busy={saving} onlySelected={onlySelected}
     bank={credit && { original: credit.cents, available: credit.availableCents, volumes }}
     onToggleSelected={() => { setShowSelected(!onlySelected); setPage(0); }}
     onClear={clearSelection} onConfirm={confirmReconciliation} />;
   const bankProps = {
     history, revision, historyReady: cloud === "ready", historyLoading: cloud === "loading", busy: saving || exporting, onReload: loadFromCloud,
-    canStart: !!storedImport?.keys, onStart: startBankReconciliation, onAssociate: associateManual, refreshToken: bankRefresh,
+    canStart: !!storedImport?.keys, commercialGuard, onStart: startBankReconciliation, onAssociate: associateManual, refreshToken: bankRefresh,
     onStatementChange: (entryId?: string) => {
       if (activeCredit && (!entryId || activeCredit.id === entryId)) {
         setCreditNeedsReview(true);
@@ -837,10 +870,10 @@ export default function Grl019() {
           </div>
         </div>
         <div className={cn("mx-auto px-4 pb-2 sm:px-6", !inWorkspace && "max-w-[1440px]")}>
-          <TabsList aria-label="Áreas do GRL019">
-            <TabsTrigger value="workspace">Conciliação</TabsTrigger>
-            <TabsTrigger value="contracts">Contratos</TabsTrigger>
-            <TabsTrigger value="bank">Extrato completo</TabsTrigger>
+          <TabsList aria-label="Áreas do GRL019" className="flex h-auto flex-wrap justify-start sm:inline-flex sm:h-10">
+            <TabsTrigger value="workspace" className="gap-1.5 px-2 text-xs sm:px-3 sm:text-sm"><ListChecks aria-hidden="true" className="size-3.5" />Conciliação</TabsTrigger>
+            <TabsTrigger value="contracts" className="gap-1.5 px-2 text-xs sm:px-3 sm:text-sm"><Files aria-hidden="true" className="size-3.5" />Contratos</TabsTrigger>
+            <TabsTrigger value="bank" className="gap-1.5 px-2 text-xs sm:px-3 sm:text-sm"><Landmark aria-hidden="true" className="size-3.5" />Extrato completo</TabsTrigger>
           </TabsList>
         </div>
       </header>
@@ -868,7 +901,7 @@ export default function Grl019() {
               {bankCredit && <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-[minmax(10rem,1fr)_minmax(10rem,1fr)_minmax(9rem,.65fr)_auto]">
                 <FilterMultiSelect id="grl019-work-trading" label="Trading" single placeholder="Todas"
                   options={bankTradingOptions} value={fiscalTrading ? [fiscalTrading] : bankTrading ? [bankTrading] : []}
-                  disabled={saving || !!lockedTrading || !!identifiedPayer || fiscalLookupBlocked} onChange={([value = ""]) => {
+                  disabled={saving || !!lockedTrading || !!identifiedPayer || !bankTradingOptions.length} onChange={([value = ""]) => {
                     setBankTradingFilter(value);
                     setBankPage(0);
                   }} />
@@ -887,20 +920,18 @@ export default function Grl019() {
                     }} />
                 </div>
               </div>}
-              {bankCredit && fiscalPayerAvailable && !staleCredit && <p role="status" className="text-xs text-muted-foreground">
-                {identifiedPayer ? <>CNPJ conferido no GRL019 · CLIFOR {identifiedPayer.clifor}</>
-                  : payerPending ? "Conferindo o pagador no GRL019…"
-                  : payer === "error" ? "Não foi possível conferir o pagador. Atualize os recebimentos e selecione o crédito novamente."
-                  : payer?.status === "ambiguous" ? "Pagador ambíguo. Confira o comprovante e use o filtro de trading."
-                  : "Pagador não identificado. Confira o CNPJ completo no comprovante e use o filtro de trading."}
-              </p>}
+              {bankCredit && !staleCredit && (payerKey
+                ? <CommercialPayerReview key={payerKey} payer={payer ?? null} lookupError={resolvedPayer?.error}
+                  proposedDocument={proposedDocument} busy={saving || exporting || cloud !== "ready"}
+                  onLookup={(document) => setPayerDocument({ key: payerKey, document })} onValidate={validateCommercialPayer} />
+                : <p role="status" className="text-xs text-muted-foreground">A conciliação pelo extrato requer a migration 0013 neste ambiente.</p>)}
               {fiscalDraftMismatch && <p role="alert" className="text-xs text-destructive">
                 O rascunho contém contratos fora do vínculo fiscal conferido. Confira a distribuição e remova esses contratos para confirmar.
               </p>}
               {lockedTrading && <p role="status" className="text-xs text-muted-foreground">
                 Seleção restrita a <strong>{lockedTrading}</strong> pelo primeiro contrato. Limpe a seleção para trocar de trading.
               </p>}
-              {bankCredit && compatibleManualEntries.length > 0 && <section aria-label="Conciliações manuais compatíveis"
+              {bankCredit && identifiedPayer && manualEntriesToReview.length > 0 && <section aria-label="Conciliações manuais compatíveis"
                 className="space-y-1 rounded-md border border-warning/35 bg-muted/25 px-2">
                 <div className="flex flex-wrap items-center justify-between gap-x-2 text-sm">
                   <p>{distinctReceipt ? "Outro recebimento conferido." : "Há uma baixa manual compatível. Confira o comprovante antes de confirmar."}</p>
@@ -929,12 +960,10 @@ export default function Grl019() {
             {cloud === "loading" ? <p role="status" className="p-4 text-sm text-muted-foreground">Carregando o cadastro…</p>
               : !storedImport?.keys ? <p className="p-4 text-sm text-muted-foreground">Importe um GRL019 válido para consultar contratos elegíveis.</p>
               : !bankCredit ? <p className="p-4 text-sm text-muted-foreground">Selecione um recebimento para começar.</p>
-              : !staleCredit && fiscalLookupBlocked && !selected.size ? null
-              : !eligibleInCooperative.length || (identifiedPayer && !relevantContracts.length) ? <p className="p-4 text-sm text-muted-foreground">
-                {identifiedPayer ? "Nenhum contrato com saldo e vínculo fiscal validado nesta cooperativa."
-                  : "Nenhum contrato com saldo e trading válida nesta cooperativa."}
-              </p>
-              : contractTable(true)}
+              : relevantContracts.length ? contractTable(true)
+              : identifiedPayer || payer?.status === "review" ? <p className="p-4 text-sm text-muted-foreground">
+                Nenhum contrato com saldo e vínculo fiscal compatível nesta cooperativa.
+              </p> : null}
           </Card>}
         </main>
         {bankCredit && reconciliationBar(bankCredit)}

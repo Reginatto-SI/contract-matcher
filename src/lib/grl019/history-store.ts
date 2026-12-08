@@ -16,6 +16,8 @@ const serverMessages: Record<string, string> = {
   grl019_ofx_date: "A data de recebimento diverge da data do crédito no extrato.",
   grl019_ofx_manual_review: "Há conciliações manuais compatíveis. Confira o comprovante e revise o crédito no extrato.",
   grl019_ofx_manual: "A conciliação manual está estornada, vinculada ou indisponível.",
+  grl019_ofx_document: "Informe um CNPJ completo com dígitos verificadores válidos.",
+  grl019_ofx_commercial: "O pagador ou os contratos precisam de uma conferência comercial no cadastro vigente.",
   grl019_invalid_received_date: "Informe uma data válida de recebimento bancário.",
   grl019_forbidden: "Sessão da equipe expirada. Entre novamente com a senha.",
   grl019_insufficient_balance: "O saldo de um dos contratos mudou e não comporta este valor. Atualize a página e revise.",
@@ -98,6 +100,7 @@ interface CloudState {
   sessionId: string;
   importId: string | null;
   catalogVersion?: number;
+  ofxCommercialGuard?: boolean;
 }
 
 let cached: (CloudState & { rows: Reconciliation[]; latest: StoredImport | null }) | null = null;
@@ -117,28 +120,31 @@ async function readCloudState() {
   return {
     revision: requireRevision(state.revision), sessionId: state.sessionId, importId: state.importId,
     catalogVersion: state.catalogVersion,
+    ofxCommercialGuard: state.ofxCommercialGuard === true,
     shared: state.preferences == null ? null : sanitizePreferences(state.preferences),
   };
 }
 
 export async function loadCloudData() {
   const epoch = cacheEpoch;
-  const { revision, importId, sessionId, catalogVersion, shared } = await readCloudState();
+  const { revision, importId, sessionId, catalogVersion, shared, ofxCommercialGuard } = await readCloudState();
   if (epoch !== cacheEpoch) throw new Error("grl019_history_changed");
   const previous = cached?.sessionId === sessionId ? cached : null;
   const fiscalPayerAvailable = catalogVersion === 8;
-  if (previous?.revision === revision && previous.importId === importId && previous.catalogVersion === catalogVersion) {
-    return { rows: previous.rows, latest: previous.latest, revision, shared, fiscalPayerAvailable };
+  if (previous?.revision === revision && previous.importId === importId &&
+    previous.catalogVersion === catalogVersion && previous.ofxCommercialGuard === ofxCommercialGuard) {
+    return { rows: previous.rows, latest: previous.latest, revision, shared, fiscalPayerAvailable, ofxCommercialGuard };
   }
   const [rows, latest] = await Promise.all([
     loadHistory(), previous?.importId === importId && previous.catalogVersion === catalogVersion ? previous.latest : loadLatestImport(importId, catalogVersion),
   ]);
   const after = await readCloudState();
-  if (after.revision !== revision || after.importId !== importId || after.sessionId !== sessionId || after.catalogVersion !== catalogVersion || epoch !== cacheEpoch) {
+  if (after.revision !== revision || after.importId !== importId || after.sessionId !== sessionId ||
+    after.catalogVersion !== catalogVersion || after.ofxCommercialGuard !== ofxCommercialGuard || epoch !== cacheEpoch) {
     throw new Error("grl019_history_changed");
   }
-  cached = { rows, latest, revision, importId, sessionId, catalogVersion };
-  return { rows, latest, revision, shared: after.shared, fiscalPayerAvailable };
+  cached = { rows, latest, revision, importId, sessionId, catalogVersion, ofxCommercialGuard };
+  return { rows, latest, revision, shared: after.shared, fiscalPayerAvailable, ofxCommercialGuard };
 }
 
 export async function verifyExportRevision(revision: string, entryIds: string[] = []): Promise<BankExportStates | undefined> {

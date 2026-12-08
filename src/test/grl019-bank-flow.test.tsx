@@ -2,13 +2,15 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
 import Grl019 from "@/pages/Grl019";
-import type { BankEntry } from "@/lib/grl019/ofx-store";
+import type { BankEntry, FiscalTarget } from "@/lib/grl019/ofx-store";
 import { makeContractTerms, volumeSummary } from "@/lib/grl019/volume";
 import { makeAccounts, type Reconciliation } from "@/lib/grl019/session";
 import { workspaceCredit, workspaceReport } from "./fixtures/grl019-workspace";
 import { demoCurrentImport, demoHistory } from "./fixtures/grl019-export";
 
-const api = vi.hoisted(() => ({ load: vi.fn(), confirm: vi.fn(), list: vi.fn(), reverse: vi.fn(), link: vi.fn(), payer: vi.fn() }));
+const api = vi.hoisted(() => ({
+  load: vi.fn(), confirm: vi.fn(), list: vi.fn(), reverse: vi.fn(), link: vi.fn(), payer: vi.fn(), validate: vi.fn(),
+}));
 vi.mock("@/lib/grl019/history-store", async (original) => ({
   ...await original<typeof import("@/lib/grl019/history-store")>(),
   loadCloudData: api.load, confirmOnServer: api.confirm, reverseOnServer: api.reverse, linkManualOnServer: api.link,
@@ -16,9 +18,24 @@ vi.mock("@/lib/grl019/history-store", async (original) => ({
 vi.mock("@/lib/grl019/ofx-store", async (original) => ({
   ...await original<typeof import("@/lib/grl019/ofx-store")>(),
   bankContext: async () => ({ accounts: [] }), listBankEntries: api.list, identifyFiscalPayer: api.payer,
+  validateFiscalPayer: api.validate,
 }));
 
-beforeEach(() => { vi.clearAllMocks(); localStorage.clear(); });
+const target = (name: string, clifor: string, cnpj: string, keys: string[]): FiscalTarget => ({
+  name, clifor, cnpj, tradingRef: name.toUpperCase(), contractKeys: keys, linkableShipments: Object.fromEntries(keys.map((key) => [key, "981"])),
+});
+const campo = target("Trading Campo Claro", "0049", "00064562000280", workspaceReport.keys.slice(0, 3));
+const serra = target("Trading da Serra", "0031", "00064562000360", [workspaceReport.keys[3]]);
+const fiscal = (target: FiscalTarget, association?: string) => ({
+  ...target, status: "identified", payerCnpj: association ?? target.cnpj, basis: association ? "association" : "exact",
+});
+const headOffice = "00064562000107";
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  localStorage.clear();
+  api.payer.mockResolvedValue(fiscal(campo));
+});
 
 function openModule() {
   return render(<RouterProvider router={createMemoryRouter([{ path: "/", element: <Grl019 /> }])} />);
@@ -48,8 +65,9 @@ it("revisa baixa manual compatível, usa parte do crédito e estorna pelo histó
   };
   api.load.mockResolvedValue({
     rows: [manual], latest: { ...demoCurrentImport, id: "importacao-teste", importedAt: "2026-12-05T12:00:00Z" },
-    revision: "16", shared: [],
+    revision: "16", shared: [], ofxCommercialGuard: true,
   });
+  api.payer.mockResolvedValue(fiscal(target("Trading Serra Azul (fictícia)", "0049", campo.cnpj, demoCurrentImport.keys.slice(0, 3))));
   api.list.mockImplementation(async () => ({
     rows: [{ ...credit, usedCents: used, availableCents: credit.cents - used, status: used ? "partial" : "pending" }], total: 1,
   }));
@@ -70,7 +88,7 @@ it("revisa baixa manual compatível, usa parte do crédito e estorna pelo histó
   const action = await screen.findByRole("button", { name: /^Recebimento sintético de grãos/ });
   await waitFor(() => expect(action).toBeEnabled());
   fireEvent.click(action);
-  expect(screen.getByRole("checkbox", { name: /Selecionar contrato 123/ })).toBeVisible();
+  expect(await screen.findByRole("checkbox", { name: /Selecionar contrato 123/ })).toBeVisible();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(screen.queryByLabelText("Vincular conciliação manual existente")).not.toBeInTheDocument();
   expect(screen.getByText(/Há uma baixa manual compatível/)).toBeVisible();
@@ -118,7 +136,12 @@ it("preserva a distribuição durante a consulta e conclui R$ 700 mil e o saldo 
   const elsewhere = workspaceCredit("debit", "Débito administrativo", -701, { status: "debit", availableCents: 0 });
   const payments: Reconciliation[] = [];
   const latest = { ...workspaceReport, id: "piloto", importedAt: "2026-12-05T12:00:00Z" };
-  api.load.mockImplementation(async () => ({ rows: [...payments], latest, revision: String(20 + payments.length), shared: [] }));
+  let reviewed = false;
+  const revision = () => String(20 + Number(reviewed) + payments.length);
+  api.load.mockImplementation(async () => ({ rows: [...payments], latest, revision: revision(), shared: [], ofxCommercialGuard: true }));
+  api.payer.mockImplementation(async (id) => id === advance.id && !reviewed
+    ? { status: "review", payerCnpj: headOffice, options: [campo, serra] } : fiscal(campo, id === advance.id ? headOffice : undefined));
+  api.validate.mockImplementation(async () => { reviewed = true; return revision(); });
   api.list.mockImplementation(async ({ situation }) => {
     const credits = [advance, remaining, ...(situation === "candidate" ? [] : [elsewhere])];
     const rows = credits.filter(({ id }) => !payments.some((payment) => payment.bankLink?.entryId === id));
@@ -137,25 +160,35 @@ it("preserva a distribuição durante a consulta e conclui R$ 700 mil e o saldo 
     const saved: Reconciliation = { ...payment, allocations, reversedAt: null, confirmedAt: "2026-12-05T15:00:00Z",
       bankLink: { entryId, origin: "ofx", bank: credit, linkedAt: "2026-12-05T15:00:00Z" } };
     payments.push(saved);
-    return { ...saved, revision: String(20 + payments.length) };
+    return { ...saved, revision: revision() };
   });
   const initial = openModule();
   async function selectCredit(name: string) {
     const action = await screen.findByRole("button", { name: new RegExp(`^${name}`) });
     await waitFor(() => expect(action).toBeEnabled());
     fireEvent.click(action);
+    await screen.findByText(name === "Recebimento principal" && reviewed ? /Associação fiscal validada/
+      : name === "Recebimento principal" ? /Conferência comercial pendente/ : /CNPJ conferido no GRL019/);
   }
   await selectCredit("Recebimento principal");
   expect(api.list).toHaveBeenCalledWith(expect.objectContaining({ situation: "candidate", nature: "credit", page: 0 }));
   expect(screen.queryByText("Débito administrativo")).not.toBeInTheDocument();
-  const serra = () => within(screen.getByRole("row", { name: /00041004/ })).getByText("Trading da Serra");
-  expect(serra()).toBeVisible();
+  const serraRow = () => within(screen.getByRole("row", { name: /00041004/ })).getByText("Trading da Serra");
+  expect(serraRow()).toBeVisible();
   expect(screen.queryByText("00041005")).not.toBeInTheDocument();
   await chooseTrading("Trading da Serra");
   expect(screen.queryByText("00041001")).not.toBeInTheDocument();
   expect(screen.getByText("00041004")).toBeVisible();
   await chooseTrading("Trading da Serra");
-  expect(serra()).toBeVisible();
+  expect(serraRow()).toBeVisible();
+  expect(screen.getByRole("checkbox", { name: /Selecionar contrato 81001/ })).toBeDisabled();
+  const review = screen.getByRole("region", { name: "Identificação comercial" });
+  expect(within(review).getByRole("button", { name: "Validar vínculo comercial" })).toBeDisabled();
+  fireEvent.change(within(review).getByLabelText("Estabelecimento contratante"), { target: { value: "0" } });
+  fireEvent.click(within(review).getByRole("checkbox", { name: /Conferi o comprovante/ }));
+  fireEvent.click(within(review).getByRole("button", { name: "Validar vínculo comercial" }));
+  await screen.findByText(/Associação fiscal validada/);
+  expect(api.validate).toHaveBeenCalledExactlyOnceWith(advance.id, "20", null, campo);
   fireEvent.click(screen.getByRole("checkbox", { name: /Selecionar contrato 81001/ }));
   expect(screen.queryByText("00041004")).not.toBeInTheDocument();
   expect(screen.getByText(/Seleção restrita a/)).toHaveTextContent("Trading Campo Claro");
@@ -219,15 +252,14 @@ it("preserva a distribuição durante a consulta e conclui R$ 700 mil e o saldo 
 it("calcula USD por parcela e bloqueia nova confirmação após uma revisão concorrente", async () => {
   const credit = workspaceCredit("usd", "Crédito para USD", 26_000_000);
   const latest = { ...workspaceReport, id: "piloto", importedAt: "2026-12-05T12:00:00Z" };
-  api.load.mockResolvedValue({ rows: [], latest, revision: "20", shared: [] });
+  api.load.mockResolvedValue({ rows: [], latest, revision: "20", shared: [], ofxCommercialGuard: true });
   api.list.mockResolvedValue({ rows: [credit], total: 1 });
   api.confirm.mockRejectedValueOnce(new Error("grl019_history_changed"));
   openModule();
   const action = await screen.findByRole("button", { name: /^Crédito para USD/ });
   await waitFor(() => expect(action).toBeEnabled());
   fireEvent.click(action);
-  await chooseTrading("Trading Campo Claro");
-  fireEvent.click(screen.getByRole("checkbox", { name: /Selecionar contrato 81003/ }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: /Selecionar contrato 81003/ }));
   const confirm = screen.getByRole("button", { name: "Confirmar conciliação" });
   expect(confirm).toBeDisabled();
   fireEvent.change(screen.getByRole("textbox", { name: /PTAX do contrato 81003/ }), { target: { value: "5,20" } });
@@ -238,10 +270,11 @@ it("calcula USD por parcela e bloqueia nova confirmação após uma revisão con
     receivedCents: 26_000_000, allocations: [expect.objectContaining({ units: 50_000_000_000, ptaxMicros: 5_200_000 })],
   }), "piloto", "20", credit.postedOn, credit.id, false));
   await waitFor(() => expect(confirm).toBeDisabled());
-  api.load.mockResolvedValue({ rows: [], latest, revision: "21", shared: [] });
+  api.load.mockResolvedValue({ rows: [], latest, revision: "21", shared: [], ofxCommercialGuard: true });
   fireEvent.click(screen.getByRole("button", { name: "Atualizar dados salvos" }));
   await waitFor(() => expect(action).toBeEnabled());
   fireEvent.click(action);
+  await screen.findByText(/CNPJ conferido no GRL019/);
   const review = screen.getByRole("button", { name: "Conferir valores e saldos" });
   expect(review).toBeEnabled();
   expect(screen.getByRole("textbox", { name: /PTAX do contrato 81003/ })).toHaveValue("5,20");
@@ -258,7 +291,7 @@ function startDraftLedger(credit: BankEntry, initial: Reconciliation[] = []) {
   let revision = 40;
   const latest = { ...workspaceReport, id: "piloto", importedAt: "2026-12-05T12:00:00Z" };
   const rows = [...initial];
-  api.load.mockImplementation(async () => ({ rows: [...rows], latest, revision: String(revision), shared: [] }));
+  api.load.mockImplementation(async () => ({ rows: [...rows], latest, revision: String(revision), shared: [], ofxCommercialGuard: true }));
   api.list.mockImplementation(async () => {
     const usedCents = rows.reduce((sum, payment) => sum + (payment.bankLink && !payment.reversedAt ? payment.receivedCents : 0), 0);
     return { rows: [{ ...credit, usedCents, availableCents: credit.cents - usedCents, status: usedCents ? "partial" : "pending" }], total: 1 };
@@ -303,7 +336,7 @@ async function chooseDraftCredit() {
 
 async function enterBankDraft() {
   await chooseDraftCredit();
-  await chooseTrading("Trading Campo Claro");
+  await screen.findByText(/CNPJ conferido no GRL019/);
   fireEvent.change(screen.getByLabelText("Valor a conciliar (R$)"), { target: { value: "300,00" } });
   fireEvent.click(screen.getByRole("checkbox", { name: /Selecionar contrato 81001/ }));
   fireEvent.change(contractAmount(), { target: { value: "290,00" } });
@@ -372,7 +405,7 @@ it("preserva o rascunho OFX após baixa manual e exige as conferências de receb
 
   await chooseDraftCredit();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Conferir baixa anterior" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Conferir baixa anterior" }));
   fireEvent.click(screen.getByRole("button", { name: "É outro recebimento" }));
   expect(contractAmount()).toHaveValue("300,00");
   expect(confirmButton()).toBeDisabled();
@@ -461,7 +494,7 @@ it("vincula uma baixa anterior de contrato quitado sem repetir a baixa nem bloqu
   let saved = payment;
   let revision = "40";
   const latest = { ...workspaceReport, id: "piloto", importedAt: "2026-12-05T12:00:00Z" };
-  api.load.mockImplementation(async () => ({ rows: [saved], latest, revision, shared: [] }));
+  api.load.mockImplementation(async () => ({ rows: [saved], latest, revision, shared: [], ofxCommercialGuard: true }));
   api.list.mockImplementation(async () => ({ rows: [saved.bankLink ? {
     ...credit, usedCents: 50_000_000, availableCents: 20_000_000, status: "partial",
   } : credit], total: 1 }));
@@ -476,7 +509,7 @@ it("vincula uma baixa anterior de contrato quitado sem repetir a baixa nem bloqu
   await waitFor(() => expect(ted).toBeEnabled());
   fireEvent.click(ted);
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  expect(screen.getByText("00041002")).toBeVisible();
+  expect(await screen.findByText("00041002")).toBeVisible();
   expect(screen.queryByText("00041001")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Conferir baixa anterior" }));
   const region = screen.getByRole("region", { name: "Conciliações manuais compatíveis" });
@@ -491,28 +524,26 @@ it("vincula uma baixa anterior de contrato quitado sem repetir a baixa nem bloqu
   expect(saved.allocations).toEqual(payment.allocations);
   fireEvent.click(ted);
   expect(screen.getByLabelText("Valor a conciliar (R$)")).toHaveValue("200.000,00");
-  expect(screen.getByText("00041002")).toBeVisible();
+  expect(await screen.findByText("00041002")).toBeVisible();
   expect(screen.queryByText("00041001")).not.toBeInTheDocument();
   expect(screen.queryByRole("region", { name: "Conciliações manuais compatíveis" })).not.toBeInTheDocument();
 }, 10_000);
 
-it("restringe os contratos por chaves fiscais e recupera a seleção manual em crédito ambíguo", async () => {
+it("restringe os contratos por chaves fiscais e bloqueia crédito ambíguo sem apagar outro rascunho", async () => {
   const ted = workspaceCredit("fiscal-ted", "TED sintético", 90_000);
   const pix = workspaceCredit("fiscal-pix", "PIX sintético", 91_000);
   const latest = { ...workspaceReport, id: "fiscal", importedAt: "2026-12-05T12:00:00Z" };
-  api.load.mockResolvedValue({ rows: [], latest, revision: "80", shared: [], fiscalPayerAvailable: true });
+  api.load.mockResolvedValue({ rows: [], latest, revision: "80", shared: [], ofxCommercialGuard: true });
   api.list.mockResolvedValue({ rows: [ted, pix], total: 2 });
-  api.payer.mockImplementation(async (id) => id === ted.id ? {
-    status: "identified", name: "Trading Campo Claro", clifor: "0049",
-    contractKeys: [latest.keys[0], latest.keys[1], latest.keys[4]],
-  } : { status: "ambiguous" });
+  api.payer.mockImplementation(async (id) => id === ted.id
+    ? fiscal({ ...campo, contractKeys: [latest.keys[0], latest.keys[1]] }) : { status: "ambiguous" });
 
   openModule();
   const tedRow = await screen.findByRole("button", { name: /^TED sintético/ });
   await waitFor(() => expect(tedRow).toBeEnabled());
   fireEvent.click(tedRow);
   expect(await screen.findByText(/CNPJ conferido no GRL019/)).toBeVisible();
-  expect(api.payer).toHaveBeenCalledWith(ted.id, "80", expect.any(AbortSignal));
+  expect(api.payer).toHaveBeenCalledWith(ted.id, "80", expect.any(AbortSignal), undefined);
   expect(screen.getByRole("button", { name: /^Trading Trading Campo Claro/ })).toBeDisabled();
   expect(screen.getByRole("checkbox", { name: /Selecionar contrato 81001/ })).toBeEnabled();
   expect(screen.getByRole("checkbox", { name: /Selecionar contrato 81002/ })).toBeEnabled();
@@ -529,9 +560,9 @@ it("restringe os contratos por chaves fiscais e recupera a seleção manual em c
   const pixRow = screen.getByRole("button", { name: /^PIX sintético/ });
   await waitFor(() => expect(pixRow).toBeEnabled());
   fireEvent.click(pixRow);
-  expect(await screen.findByText(/Pagador ambíguo/)).toBeVisible();
-  expect(screen.getByRole("checkbox", { name: /Selecionar contrato 81004/ })).toBeEnabled();
-  await chooseTrading("Trading da Serra");
+  expect(await screen.findByText(/Identificação comercial conflitante/)).toBeVisible();
+  expect(confirmButton()).toBeDisabled();
+  expect(screen.queryByRole("checkbox", { name: /Selecionar contrato 81004/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("checkbox", { name: /Selecionar contrato 81001/ })).not.toBeInTheDocument();
 
   fireEvent.click(tedRow);
@@ -544,19 +575,17 @@ it("restringe os contratos por chaves fiscais e recupera a seleção manual em c
 it("preserva o rascunho após reimportação e exige resolver a divergência fiscal antes de confirmar", async () => {
   const credit = workspaceCredit("fiscal-draft", "Crédito em revisão de rascunho", 90_000);
   const latest = { ...workspaceReport, id: "fiscal", importedAt: "2026-12-05T12:00:00Z" };
-  api.load.mockResolvedValue({ rows: [], latest, revision: "80", shared: [], fiscalPayerAvailable: true });
+  api.load.mockResolvedValue({ rows: [], latest, revision: "80", shared: [], ofxCommercialGuard: true });
   api.list.mockResolvedValue({ rows: [credit], total: 1 });
-  api.payer.mockImplementation(async (_id, rev) => rev === "80" ? { status: "unidentified" } : {
-    status: "identified", name: "Trading da Serra", clifor: "0031", contractKeys: [latest.keys[3]],
-  });
+  api.payer.mockImplementation(async (_id, rev) => rev === "80" ? fiscal(campo) : fiscal(serra));
   openModule();
   await chooseDraftCredit();
-  await screen.findByText(/Pagador não identificado/);
+  await screen.findByText(/CNPJ conferido no GRL019/);
   fireEvent.click(screen.getByRole("checkbox", { name: /Selecionar contrato 81001/ }));
   fireEvent.change(contractAmount(), { target: { value: "900,00" } });
   expect(confirmButton()).toBeEnabled();
 
-  api.load.mockResolvedValue({ rows: [], latest: { ...latest, id: "fiscal-reimportado" }, revision: "81", shared: [], fiscalPayerAvailable: true });
+  api.load.mockResolvedValue({ rows: [], latest: { ...latest, id: "fiscal-reimportado" }, revision: "81", shared: [], ofxCommercialGuard: true });
   fireEvent.click(screen.getByRole("button", { name: "Atualizar recebimentos" }));
   await waitFor(() => expect(api.load).toHaveBeenCalledTimes(2));
   await chooseDraftCredit();
@@ -567,6 +596,58 @@ it("preserva o rascunho após reimportação e exige resolver a divergência fis
   fireEvent.click(screen.getByRole("checkbox", { name: /Selecionar contrato 81001/ }));
   expect(screen.queryByText(/O rascunho contém contratos fora do vínculo fiscal/)).not.toBeInTheDocument();
   expect(screen.getByRole("checkbox", { name: /Selecionar contrato 81004/ })).toBeEnabled();
+});
+
+it("exige identificação explícita do pagador desconhecido e recupera o vínculo após recarga", async () => {
+  const credit = workspaceCredit("payer-proof", "Crédito bancário sintético", 90_000);
+  const latest = { ...workspaceReport, id: "comercial-sintetico", importedAt: "2026-12-05T12:00:00Z" };
+  let validated = false;
+  api.load.mockImplementation(async () => ({ rows: [], latest, revision: validated ? "51" : "50", shared: [], ofxCommercialGuard: true }));
+  api.list.mockResolvedValue({ rows: [credit], total: 1 });
+  api.payer.mockImplementation(async (_id, _revision, _signal, document) => validated ? fiscal(campo, headOffice)
+    : document ? { status: "review", payerCnpj: headOffice, options: [campo] } : { status: "unidentified" });
+  api.validate.mockImplementation(async () => { validated = true; return "51"; });
+  const first = openModule();
+  async function openCredit() {
+    const button = await screen.findByRole("button", { name: /^Crédito bancário sintético/ });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+  }
+  await openCredit();
+  expect(await screen.findByText(/Pagador não identificado/)).toBeVisible();
+  expect(screen.queryByRole("checkbox", { name: /Selecionar contrato/ })).not.toBeInTheDocument();
+  expect(confirmButton()).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("CNPJ do comprovante"), { target: { value: headOffice } });
+  fireEvent.click(screen.getByRole("button", { name: "Buscar vínculo" }));
+  expect(await screen.findByText(/Conferência comercial pendente/)).toBeVisible();
+  expect(api.payer).toHaveBeenLastCalledWith(credit.id, "50", expect.any(AbortSignal), headOffice);
+  expect(screen.getByRole("checkbox", { name: /Selecionar contrato 81001/ })).toBeDisabled();
+  expect(screen.queryByRole("checkbox", { name: /Selecionar contrato 81004/ })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("checkbox", { name: /Conferi o comprovante/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Validar vínculo comercial" }));
+  await screen.findByText(/Associação fiscal validada/);
+  expect(api.validate).toHaveBeenCalledExactlyOnceWith(credit.id, "50", headOffice, campo);
+  expect(api.confirm).not.toHaveBeenCalled();
+  first.unmount();
+  openModule();
+  await openCredit();
+  expect(await screen.findByText(/Associação fiscal validada/)).toBeVisible();
+  expect(screen.getByRole("checkbox", { name: /Selecionar contrato 81001/ })).toBeEnabled();
+});
+
+it("bloqueia a conciliação pelo extrato em ambiente sem a proteção comercial no servidor", async () => {
+  const credit = workspaceCredit("sem-migration", "Crédito em revisão de rascunho", 90_000);
+  api.load.mockResolvedValue({
+    rows: [], latest: { ...workspaceReport, id: "piloto", importedAt: "2026-12-05T12:00:00Z" }, revision: "40", shared: [],
+  });
+  api.list.mockResolvedValue({ rows: [credit], total: 1 });
+  openModule();
+  await chooseDraftCredit();
+  expect(screen.getByText(/requer a migration 0013/)).toBeVisible();
+  expect(confirmButton()).toBeDisabled();
+  expect(api.payer).not.toHaveBeenCalled();
+  enterManualDraft(credit.postedOn);
+  expect(confirmButton()).toBeEnabled();
 });
 
 it("ordena datas no conjunto completo e incorpora as novas colunas às preferências salvas", async () => {
@@ -589,7 +670,8 @@ it("ordena datas no conjunto completo e incorpora as novas colunas às preferên
   };
   const reversed: Reconciliation = { ...payment, id: "estorno-data", reversedAt: "2026-12-05T17:00:00Z",
     allocations: payment.allocations.map((item) => ({ ...item, receivedOn: "2026-11-29" })) };
-  api.load.mockResolvedValue({ rows: [payment, reversed], latest, revision: "40", shared: [] });
+  api.load.mockResolvedValue({ rows: [payment, reversed], latest, revision: "40", shared: [], ofxCommercialGuard: true });
+  api.payer.mockResolvedValue(fiscal({ ...campo, contractKeys: [...keys.slice(0, 3), ...keys.slice(5)] }));
   api.list.mockResolvedValue({ rows: [credit], total: 1 });
   const preferenceKey = "grl019.workspace-columns.v1";
   localStorage.setItem(preferenceKey, JSON.stringify([
@@ -603,6 +685,7 @@ it("ordena datas no conjunto completo e incorpora as novas colunas às preferên
     const creditRow = await screen.findByRole("button", { name: /^Recebimento com datas/ });
     await waitFor(() => expect(creditRow).toBeEnabled());
     fireEvent.click(creditRow);
+    await screen.findByText(/CNPJ conferido no GRL019/);
   };
   const table = () => within(screen.getByRole("table"));
   await select();
@@ -648,7 +731,10 @@ it("mantém as exceções de data visíveis e exige conferência explícita ante
   const latest = { ...structuredClone(workspaceReport), id: "cronologia", importedAt: "2026-12-05T12:00:00Z" };
   const issueDays = ["03/12/2026", "01/12/2026", "02/12/2026", "31/02/2026"];
   issueDays.forEach((day, index) => { latest.report.contratos[index].original["DATA EMISSÃO"] = day; });
-  api.load.mockResolvedValue({ rows: [], latest, revision: "40", shared: [] });
+  latest.report.contratos[3].trading = campo.name;
+  latest.report.contratos[3].original["CLIFOR CONTR. VINCULADO"] = campo.name;
+  api.load.mockResolvedValue({ rows: [], latest, revision: "40", shared: [], ofxCommercialGuard: true });
+  api.payer.mockResolvedValue(fiscal({ ...campo, contractKeys: latest.keys.slice(0, 4) }));
   api.list.mockResolvedValue({ rows: [credit], total: 1 });
   api.confirm.mockImplementation(async (payment: Reconciliation) => ({ ...payment,
     confirmedAt: "2026-12-05T15:00:00Z", revision: "41", reversedAt: null,
@@ -657,6 +743,7 @@ it("mantém as exceções de data visíveis e exige conferência explícita ante
   const bankRow = await screen.findByRole("button", { name: /^Recebimento para conferir datas/ });
   await waitFor(() => expect(bankRow).toBeEnabled());
   fireEvent.click(bankRow);
+  await screen.findByText(/CNPJ conferido no GRL019/);
   const contractCheckbox = (mx: number) => screen.getByRole("checkbox", { name: new RegExp(`Selecionar contrato ${mx}`) });
   const contract = (mx: number) => within(contractCheckbox(mx).closest("tr")!);
   expect(contract(81001).getByText("Emissão após o recebimento")).toBeVisible();

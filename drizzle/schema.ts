@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
-  bigint, bigserial, boolean, check, date as civilDate, index, integer, jsonb, pgPolicy, pgTable, primaryKey, text, timestamp, unique, uuid,
+  bigint, bigserial, boolean, check, date as civilDate, foreignKey, index, integer, jsonb, pgPolicy, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid,
 } from "drizzle-orm/pg-core";
 
 // A migration SQL também contém funções, GRANTs e a transição de versões legadas.
@@ -178,4 +178,23 @@ export const grl019BankLinks = pgTable("grl019_ofx_vinculos", {
   index("grl019_ofx_vinculos_entry_idx").on(table.entryId),
   check("grl019_ofx_vinculos_origem", sql`${table.origin} in ('ofx', 'manual')`),
   teamRead("Equipe le vinculos bancarios"),
+]).enableRLS();
+
+export const grl019BankCommercialReviews = pgTable("grl019_ofx_validacoes_comerciais", {
+  entryId: uuid("entry_id").notNull(),
+  companyScope: text("company_scope").notNull(),
+  payerCnpj: text("payer_cnpj").notNull(),
+  contractorCnpj: text("contractor_cnpj").notNull(),
+  clifor: text("clifor").notNull(),
+  tradingRef: text("trading_ref").notNull(),
+  origin: text("origin").notNull(),
+  validatedAt: date("validated_at").notNull().defaultNow(),
+  review: boolean("review").notNull().default(false),
+}, (table) => [
+  foreignKey({ name: "grl019_validacoes_lancamento_fk", columns: [table.entryId], foreignColumns: [grl019BankEntries.id] }),
+  primaryKey({ name: "grl019_ofx_validacoes_comerciais_pk", columns: [table.entryId, table.payerCnpj, table.contractorCnpj, table.clifor, table.tradingRef] }),
+  uniqueIndex("grl019_ofx_validacoes_comerciais_active_entry").on(table.entryId).where(sql`not ${table.review}`),
+  index("grl019_ofx_validacoes_comerciais_scope_payer").on(table.companyScope, table.payerCnpj),
+  check("grl019_ofx_validacoes_comerciais_origin", sql`${table.origin} in ('memo', 'comprovante')`),
+  check("grl019_ofx_validacoes_comerciais_root", sql`${table.payerCnpj} ~ '^[0-9]{14}$' and ${table.contractorCnpj} ~ '^[0-9]{14}$' and left(${table.payerCnpj}, 8) = left(${table.contractorCnpj}, 8)`),
 ]).enableRLS();

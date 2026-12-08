@@ -26,25 +26,27 @@ export function ManualBankLink({ choices, busy, onAssociate, onDistinctReceipt }
   return (
     <div className="space-y-2 border-t pt-2">
       <div className="flex flex-wrap items-end gap-2">
-        <div className="min-w-40 flex-1 space-y-1">
-          <Label htmlFor={id}>Vincular conciliação manual existente</Label>
-          <select id={id} className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
-            value={payment?.id ?? ""} disabled={busy || linking}
-            onChange={(event) => { setChosen(event.target.value); setError(""); }}>
-            <option value="">Selecione uma conciliação</option>
-            {choices.map((item) => <option key={item.id} value={item.id}>
-              {formatCents(item.receivedCents)} · {importTime.format(new Date(item.confirmedAt))} · MX {item.allocations.map(({ contract }) => contract.contract).join(", ")}
-            </option>)}
-          </select>
-        </div>
-        <Button size="sm" disabled={!payment || busy || linking} onClick={async () => {
-          if (!payment || linking) return;
-          setError("");
-          setLinking(true);
-          try { await onAssociate(payment); }
-          catch (cause) { setError(cloudErrorMessage(cause)); }
-          finally { setLinking(false); }
-        }}>Vincular ao crédito</Button>
+        {choices.length > 0 ? <>
+          <div className="min-w-40 flex-1 space-y-1">
+            <Label htmlFor={id}>Vincular conciliação manual existente</Label>
+            <select id={id} className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
+              value={payment?.id ?? ""} disabled={busy || linking}
+              onChange={(event) => { setChosen(event.target.value); setError(""); }}>
+              <option value="">Selecione uma conciliação</option>
+              {choices.map((item) => <option key={item.id} value={item.id}>
+                {formatCents(item.receivedCents)} · {importTime.format(new Date(item.confirmedAt))} · MX {item.allocations.map(({ contract }) => contract.contract).join(", ")}
+              </option>)}
+            </select>
+          </div>
+          <Button size="sm" disabled={!payment || busy || linking} onClick={async () => {
+            if (!payment || linking) return;
+            setError("");
+            setLinking(true);
+            try { await onAssociate(payment); }
+            catch (cause) { setError(cloudErrorMessage(cause)); }
+            finally { setLinking(false); }
+          }}>Vincular ao crédito</Button>
+        </> : <p className="grow text-xs text-muted-foreground">Nenhuma baixa anterior tem vínculo comercial compatível com este crédito.</p>}
         {onDistinctReceipt && <Button size="sm" variant="outline" disabled={busy || linking} onClick={onDistinctReceipt}>
           É outro recebimento
         </Button>}
